@@ -11,7 +11,8 @@ const {chromium} = require('playwright');
 const root = fs.existsSync(path.join(__dirname, 'physics_engine.js'))
     ? __dirname : path.resolve(__dirname, '../../build-wasm/wasm');
 const shots = process.argv[2];
-const TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm'};
+const TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm',
+    '.woff2': 'font/woff2'};
 
 function serve() {
     const server = http.createServer((request, response) => {
@@ -39,19 +40,19 @@ async function open(browser, url, options, errors) {
     return page;
 }
 
-// Counts canvas pixels that differ from the background.
+// Counts canvas pixels in the colours of the bodies or the ground.
 const drawnPixels = page => page.evaluate(() => {
     const canvas = document.getElementById('view');
     const {data} = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
     let count = 0;
-    for (let i = 0; i < data.length; i += 4) if (data[i] !== 30 || data[i + 1] !== 30 || data[i + 2] !== 40) ++count;
+    for (let i = 0; i < data.length; i += 4) if (Math.min(data[i], data[i + 1], data[i + 2]) < 100) ++count;
     return count;
 });
 
 // Every visible panel is inside the window and no two of them overlap.
 async function checkLayout(page, label) {
     const problems = await page.evaluate(() => {
-        const boxes = [...document.querySelectorAll('.panel')]
+        const boxes = [...document.querySelectorAll('.panel, #stage')]
             .filter(e => getComputedStyle(e).display !== 'none')
             .map(e => ({id: e.id, r: e.getBoundingClientRect()}));
         const found = [];
@@ -69,8 +70,11 @@ async function checkLayout(page, label) {
 
 async function testDesktop(browser, url, errors) {
     const page = await open(browser, url, {viewport: {width: 1280, height: 720}}, errors);
-    for (let index = 0; index < 10; ++index) {
-        await page.keyboard.press(String((index + 1) % 10));
+    assert.equal(await page.evaluate(() => document.fonts.check('16px Jost')), true, 'the typeface loads');
+    for (let index = 0; index < 16; ++index) {
+        // The labs come after the ten scenes and have no key.
+        if (index < 10) await page.keyboard.press(String((index + 1) % 10));
+        else await page.click(`[data-scene="${index}"]`);
         await page.waitForFunction(() => window.playgroundDebug().sceneTime > 0.5);
         const now = await debug(page);
         assert.ok(now.bodies > 3 && !now.failed, `scene ${index + 1} runs`);
@@ -79,6 +83,25 @@ async function testDesktop(browser, url, errors) {
         await checkLayout(page, `desktop scene ${index + 1}`);
         if (shots) await page.screenshot({path: path.join(shots, `desktop-${index + 1}.png`)});
     }
+
+    // A lab shows the engine's result next to the prediction, until the user interferes.
+    await page.click('[data-scene="13"]');
+    await page.waitForFunction(() => window.playgroundDebug().sceneTime > 2);
+    await page.waitForTimeout(150);
+    const cells = await page.$$eval('#results tbody tr', rows => rows.map(row => [...row.cells].map(cell => cell.textContent)));
+    assert.equal(cells.length, 6);
+    for (const [name, theory, engine] of cells) assert.equal(engine, theory.split(' ')[0], name);
+    await page.keyboard.press('c');
+    await page.waitForFunction(() => document.getElementById('note').textContent.startsWith('You changed'));
+
+    // Slow motion: a tenth of the speed takes ten times as long.
+    await page.click('[data-speed="0.1"]');
+    const slow = await debug(page);
+    await page.waitForTimeout(500);
+    const passed = (await debug(page)).sceneTime - slow.sceneTime;
+    assert.ok(passed > 0 && passed < 0.2, `slow motion ran ${passed} s in half a second`);
+    await page.keyboard.press('s');
+    assert.equal((await debug(page)).speed, 1, 'S goes round to real time');
 
     await page.keyboard.press('1');
     await page.keyboard.press('Space');
@@ -98,6 +121,7 @@ async function testDesktop(browser, url, errors) {
     assert.equal((await debug(page)).bodies, before + 1, 'B spawns a box');
     await page.mouse.down();
     assert.equal((await debug(page)).mode, 'drag', 'the mouse grabs the spawned box');
+    await page.waitForFunction(() => document.getElementById('bodyName').textContent === 'Box');
     await page.keyboard.press('Space');
     await page.mouse.move(700, 150, {steps: 5});
     await page.waitForTimeout(400);
@@ -125,11 +149,11 @@ async function testTouch(browser, url, errors) {
         {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true, deviceScaleFactor: 1}, errors);
     for (const [width, height] of [[844, 390], [768, 1024], [390, 844]]) {
         await page.setViewportSize({width, height});
-        await page.tap('[data-scene="8"]');
+        await page.selectOption('#pick', '8');
         await page.waitForTimeout(400); // let the HUD refresh
         await checkLayout(page, `touch ${width}x${height}`);
         const {camera} = await debug(page);
-        assert.ok(24 * camera.zoom <= width + 1e-6, `the arena fits ${width}x${height}`);
+        assert.ok(20 * camera.zoom <= width + 1e-6, `the arena fits ${width}x${height}`);
         if (shots) await page.screenshot({path: path.join(shots, `touch-${width}x${height}.png`)});
     }
     const client = await page.context().newCDPSession(page);
@@ -143,13 +167,20 @@ async function testTouch(browser, url, errors) {
     await page.waitForFunction(() => parseFloat(window.playgroundDebug().status.split('speed')[1]) > 0.5);
     await touch('touchEnd');
     await page.waitForFunction(() => window.playgroundDebug().throttle === 0);
-    await page.tap('[data-scene="0"]');
+    await page.selectOption('#pick', '0');
     assert.equal(await page.isVisible('#drive'), false, 'other scenes have no drive buttons');
+
+    // The readings open over the lower part of the simulation.
+    assert.equal(await page.isVisible('#side'), false);
+    await page.tap('#readingsButton');
+    assert.equal(await page.isVisible('#side'), true, 'the Readings button opens the panel');
+    await page.tap('#readingsButton');
 
     // Spreading two fingers from 100 to 200 pixels doubles the zoom and keeps
     // the world point under their midpoint.
     const start = (await debug(page)).camera;
-    const worldAt = (camera, x, y) => ({x: camera.x + (x - 195) / camera.zoom, y: camera.y - (y - 422) / camera.zoom});
+    const stage = await page.locator('#view').boundingBox(), middle = stage.y + stage.height / 2;
+    const worldAt = (camera, x, y) => ({x: camera.x + (x - 195) / camera.zoom, y: camera.y - (y - middle) / camera.zoom});
     const anchor = worldAt(start, 195, 200);
     await touch('touchStart', [145, 200]);
     await touch('touchStart', [145, 200], [245, 200]);
@@ -171,13 +202,13 @@ async function testTouch(browser, url, errors) {
     // A second finger releases a dragged body instead of moving it.
     await page.tap('#reset');
     await page.tap('#pause');
-    await page.tap('[data-scene="1"]');
+    await page.selectOption('#pick', '1');
     await page.waitForTimeout(100); // draw the new scene
     const box = await page.evaluate(() => {
         const c = window.playgroundDebug().camera, canvas = document.getElementById('view');
-        for (let y = 100; y < canvas.clientHeight - 250; y += 4) {
+        for (let y = 100; y < canvas.clientHeight - 100; y += 4) {
             const [r, g, b] = canvas.getContext('2d').getImageData(195, y, 1, 1).data;
-            if (r === 100 && g === 150 && b === 255) return {y: y + 6, zoom: c.zoom};
+            if (r === 228 && g === 53 && b === 31) return {y: y + 2 + canvas.getBoundingClientRect().top, zoom: c.zoom};
         }
         return null;
     });

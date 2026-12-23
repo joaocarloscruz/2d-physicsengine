@@ -2,12 +2,13 @@
 //
 // This file has no DOM dependency: the page loads it with a <script> tag
 // (global `PlaygroundScenes`) and scenes-test.cjs loads it with require().
-// The ten scenes mirror visualization/scenes.cpp. Every Embind handle a
+// The first ten scenes mirror visualization/scenes.cpp; labs.js adds the
+// experiments that are compared with a closed-form answer. Every Embind handle a
 // scene creates is kept in the Scene and released by Scene.dispose().
 (function (root, factory) {
-    if (typeof module === 'object' && module.exports) module.exports = factory();
-    else root.PlaygroundScenes = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+    if (typeof module === 'object' && module.exports) module.exports = factory(require('./labs.js'));
+    else root.PlaygroundScenes = factory(root.PlaygroundLabs);
+})(typeof self !== 'undefined' ? self : this, function (Labs) {
     'use strict';
 
     const FLOOR_TOP = -5;
@@ -49,6 +50,9 @@
             this.input = {throttle: 0};  // vehicle throttle in [-1, 1], set by the page
             this.status = null;          // optional () => string with extra HUD lines
             this.goal = null;            // car scene: {record, inside, entries, exits}
+            this.lab = null;             // lab scenes: the prediction, see labs.js
+            this.disturbed = false;      // the user touched a lab, so its prediction is off
+            this.afterStep = [];         // called with sceneTime after every step
             this.eventHandlers = [];     // called with each collision event after a step
             this.sceneTime = 0;
             this.stepMilliseconds = 0;   // smoothed wall-clock cost of one fixed step
@@ -173,9 +177,10 @@
         }
 
         arena() {
-            this.box(20, 2, {x: 0, y: -6}, {material: GROUND, isStatic: true});
-            this.box(2, 14, {x: -11, y: 0}, {material: GROUND, isStatic: true});
-            this.box(2, 14, {x: 11, y: 0}, {material: GROUND, isStatic: true});
+            // `edge` lets the page draw them out to the edges of the view.
+            this.box(20, 2, {x: 0, y: -6}, {material: GROUND, isStatic: true}).edge = 'floor';
+            this.box(2, 14, {x: -11, y: 0}, {material: GROUND, isStatic: true}).edge = 'left';
+            this.box(2, 14, {x: 11, y: 0}, {material: GROUND, isStatic: true}).edge = 'right';
         }
 
         // ---- stepping -------------------------------------------------------
@@ -184,6 +189,11 @@
         beforeStep() {
             for (const controller of this.controllers) controller(this, this.sceneTime);
             this.sceneTime += this.fixedTimeStep;
+        }
+
+        finishStep() {
+            this.pumpEvents();
+            for (const observe of this.afterStep) observe(this.sceneTime);
         }
 
         timed(run) {
@@ -200,7 +210,7 @@
             this.beforeStep();
             this.capturePrevious();
             this.timed(() => this.engine.stepFixed());
-            this.pumpEvents();
+            this.finishStep();
             this.readPoses();
         }
 
@@ -230,11 +240,31 @@
                 const result = this.timed(() => this.engine.advance(need));
                 remaining -= need;
                 steps += result.stepsPerformed;
-                this.pumpEvents();
+                this.finishStep();
             }
             if (!ranFinal) alpha = Math.min(this.engine.getAccumulatedTime() / dt, 1);
             if (steps > 0) this.readPoses();
             return {steps, alpha};
+        }
+
+        // Mechanical energy in joules, with the floor as zero height. Spring
+        // energy covers distance springs; other soft joints are left out.
+        energy() {
+            let kinetic = 0, potential = 0, spring = 0;
+            for (const r of this.bodies) {
+                if (r.isStatic) continue;
+                const v = r.body.getVelocity(), w = r.body.getAngularVelocity(), m = r.body.getMass();
+                kinetic += 0.5 * m * (v.x * v.x + v.y * v.y + gyration(r) * w * w);
+                potential -= m * GRAVITY * (r.body.getPosition().y - FLOOR_TOP);
+            }
+            for (const j of this.joints) {
+                if (j.kind !== 'spring') continue;
+                const inverse = (j.a.isStatic ? 0 : 1 / j.a.body.getMass()) + (j.b.isStatic ? 0 : 1 / j.b.body.getMass());
+                const omega = 2 * Math.PI * j.joint.getSpringFrequency();
+                const stretch = j.joint.getCurrentLength() - j.joint.getLength();
+                spring += 0.5 * omega * omega / inverse * stretch * stretch;
+            }
+            return {kinetic, potential, spring};
         }
 
         // ---- poses ----------------------------------------------------------
@@ -259,6 +289,7 @@
         // ---- interaction ----------------------------------------------------
 
         spawn(kind, x, y) {
+            this.disturbed = true;
             const options = {material: material(1, 0.2, 0.6, 0.4), spawned: true};
             const position = {x, y};
             if (kind === 'circle') return this.ball(0.5, position, options);
@@ -315,6 +346,7 @@
         // it. Neither is listed in `bodies` or `joints`.
         beginDrag(record, x, y) {
             this.endDrag();
+            this.disturbed = true;
             const p = record.body.getPosition();
             const angle = record.body.getOrientation();
             const dx = x - p.x, dy = y - p.y;
@@ -397,6 +429,16 @@
             this.bodies.length = 0;
             this.byId.clear();
         }
+    }
+
+    // Moment of inertia per unit mass about the centre, from the shape.
+    function gyration(r) {
+        if (r.kind === 'circle') return r.radius * r.radius / 2;
+        if (r.kind === 'box') return (r.width * r.width + r.height * r.height) / 12;
+        // Capsule: a 2h by 2r rectangle and two half discs.
+        const h = r.halfLength, q = r.radius, bar = 4 * h * q, ends = Math.PI * q * q;
+        const centroid = 4 * q / (3 * Math.PI);
+        return (bar * (h * h + q * q) / 3 + ends * (q * q / 2 + h * h + 2 * h * centroid)) / (bar + ends);
     }
 
     // Interpolated pose between the previous and current step.
@@ -636,8 +678,8 @@
             if (throttle !== 0) chassis.body.wake();
             rear.setMotor(true, -throttle * CAR_TOP_SPEED, throttle !== 0 ? CAR_DRIVE_TORQUE : CAR_IDLE_TORQUE);
         });
-        s.status = () => `goal entries ${s.goal.entries}${s.goal.inside ? '  [CAR IN GOAL]' : ''}` +
-            `   speed ${chassis.body.getVelocity().x.toFixed(1)} m/s`;
+        s.status = () => `goal entries ${s.goal.entries}${s.goal.inside ? ', car in goal' : ''}, ` +
+            `speed ${chassis.body.getVelocity().x.toFixed(1).replace('-0.0', '0.0')} m/s`;
     }
 
     // A welded cantilever, a soft weld, a rope, a spring and a wheel suspension
@@ -716,12 +758,13 @@
         {name: 'Machines', description: 'A motorized paddle and roller, and a prismatic slider.',
             solverIterations: STACKED_ITERATIONS, build: buildMachines},
         {name: 'Car and sensors',
-            description: 'A car on wheel-joint suspension drives to a sensor goal; the HUD counts entries.',
+            description: 'A car on wheel-joint suspension drives to a sensor goal, which counts each entry.',
             controls: 'Left/Right or A/D drive',
             solverIterations: STACKED_ITERATIONS, build: buildCar},
         {name: 'Joints gallery',
             description: 'Weld cantilever, soft weld, rope, spring and wheel suspension rig.',
             solverIterations: STACKED_ITERATIONS, build: buildGallery},
+        ...Labs.LABS,
     ];
 
     return {

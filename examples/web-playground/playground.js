@@ -1,5 +1,6 @@
 // Browser front end for the web playground: canvas renderer, camera, input,
-// HUD and the animation-frame loop. Simulation logic lives in scenes.js.
+// readings and the animation-frame loop. Simulation logic lives in scenes.js,
+// the predictions of the lab scenes in labs.js.
 (function () {
     'use strict';
 
@@ -10,30 +11,31 @@
     const hud = $('hud');
     const banner = $('banner');
 
-    const MIN_ZOOM = 10, MAX_ZOOM = 200, DEFAULT_ZOOM = 40; // pixels per metre
+    const MIN_ZOOM = 10, MAX_ZOOM = 300, FIT_MAX_ZOOM = 90; // pixels per metre
     const MAX_BODIES = 500;
-    const ARENA_WIDTH = 24, FLOOR_DEPTH = 5, PANEL_HEIGHT = 130; // metres, metres, pixels
+    // What the default view shows, in metres: the arena and a strip of ground.
+    const ARENA = {width: 21.2, bottom: -5.8, top: 7.4};
     const PAN_STEP_PIXELS = 24;
-    const COLORS = {
-        background: '#1e1e28',
-        dynamic: 'rgb(100, 150, 255)',
-        outline: 'rgb(200, 200, 200)',
-        fixed: 'rgb(100, 100, 100)',
-        ghost: 'rgba(100, 100, 100, 0.35)',
-        dragged: 'rgb(255, 255, 100)',
-        joint: 'rgb(255, 225, 110)',
-        weld: 'rgb(240, 130, 220)',
-        wheel: 'rgb(90, 215, 235)',
-        wheelStroke: 'rgba(90, 215, 235, 0.3)',
-        spring: 'rgb(130, 230, 140)',
-        rope: 'rgb(215, 175, 120)',
-        marker: 'rgb(30, 30, 40)',
-        zone: 'rgba(70, 220, 140, 0.2)',
-        zoneOutline: 'rgba(70, 220, 140, 0.7)',
-        zoneActive: 'rgba(255, 210, 70, 0.47)',
-        zoneActiveOutline: 'rgb(255, 225, 110)',
-    };
-    const SPRING_TEETH = 8, SPRING_AMPLITUDE = 5; // pixels
+    const SPEEDS = [[1, '1\u00d7'], [0.5, '\u00bd'], [0.25, '\u00bc'], [0.1, '\u2152']];
+    const FIRST_SCENE = 'Pendulums';
+    const TRAIL_POINTS = 120;
+    const CHART_SECONDS = 8, CHART_INTERVAL = 1 / 30;
+    const SPRING_TEETH = 8, SPRING_AMPLITUDE = 6; // pixels
+    const COLORS = {};
+    const COLOR_NAMES = ['paper', 'ink', 'soft', 'line', 'grid', 'solid', 'yellow', 'yellow-deep', 'red', 'red-deep', 'blue', 'blue-deep'];
+    // Shape decides colour, and each body is two-tone so that its spin shows.
+    const TONES = {circle: ['blue', 'blue-deep'], box: ['red', 'red-deep'], capsule: ['yellow', 'yellow-deep']};
+
+    // Canvas needs resolved colours; an element resolves light-dark() for us.
+    function readColors() {
+        const probe = document.createElement('i');
+        document.body.appendChild(probe);
+        for (const name of COLOR_NAMES) {
+            probe.style.color = `var(--${name})`;
+            COLORS[name] = getComputedStyle(probe).color;
+        }
+        probe.remove();
+    }
 
     const state = {
         physics: null,
@@ -41,8 +43,13 @@
         sceneIndex: 0,
         paused: false,
         alpha: 1,
-        camera: {x: 0, y: 0, zoom: DEFAULT_ZOOM},
-        showHud: true,
+        camera: {x: 0, y: 0, zoom: 40},
+        framed: true,             // the camera still shows the whole arena
+        speed: 1,
+        velocity: false,
+        trails: false,
+        selected: null,           // body record whose readings are shown
+        energy: [],               // {t, kinetic, potential, spring} for the chart
         keys: new Set(),          // lower-case keys currently held, for driving
         driveButton: 0,           // -1 or 1 while an on-screen drive button is held
         pointer: null,            // last pointer position in CSS pixels, or null
@@ -77,23 +84,28 @@
     function zoomAt(px, py, factor) {
         const c = state.camera;
         const before = toWorld(px, py);
+        state.framed = false;
         c.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, c.zoom * factor));
         const after = toWorld(px, py);
         c.x += before.x - after.x;
         c.y += before.y - after.y;
     }
 
-    // The default zoom, or less if the arena would not fit the window: its walls
-    // at the sides, and its floor above the panels at the bottom.
-    function fitZoom() {
+    // Shows the whole arena, as large as it fits.
+    function frameArena() {
         const {width, height} = viewSize();
-        return Math.max(MIN_ZOOM, Math.min(DEFAULT_ZOOM, width / ARENA_WIDTH, (height / 2 - PANEL_HEIGHT) / FLOOR_DEPTH));
+        const zoom = Math.min(FIT_MAX_ZOOM, width / ARENA.width, height / (ARENA.top - ARENA.bottom));
+        // Spare height goes mostly above, so that things stand low in the view.
+        const spare = Math.max(height / zoom - (ARENA.top - ARENA.bottom), 0);
+        Object.assign(state.camera, {x: 0, y: (ARENA.top + ARENA.bottom) / 2 + 0.2 * spare, zoom: Math.max(MIN_ZOOM, zoom)});
+        state.framed = true;
     }
 
     function resize() {
         const dpr = window.devicePixelRatio || 1;
         canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr));
         canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+        if (state.framed) frameArena();
     }
 
     // ---- scenes ---------------------------------------------------------------
@@ -104,19 +116,46 @@
         state.scene = next;
         state.sceneIndex = index;
         state.alpha = 1;
-        if (resetCamera) Object.assign(state.camera, {x: 0, y: 0, zoom: fitZoom()});
+        state.selected = null;
+        state.energy.length = 0;
+        if (resetCamera) frameArena();
         state.driveButton = 0;
         $('drive').classList.toggle('open', sceneDrives());
         for (const button of document.querySelectorAll('#scenes button')) {
             const current = Number(button.dataset.scene) === index;
             button.setAttribute('aria-pressed', String(current));
-            if (current) button.scrollIntoView({block: 'nearest', inline: 'center'});
+            if (current) button.scrollIntoView({block: 'nearest'});
         }
-        document.title = `${Playground.SCENES[index].name} - 2D Physics Engine Playground`;
+        $('pick').value = String(index);
+        document.title = `${Playground.SCENES[index].name} \u00b7 Physics playground`;
+        describeScene();
+        state.lastHud = 0;
     }
 
-    // Keys 1-9 pick scenes 1-9; key 0 picks scene 10.
-    const sceneKey = index => String((index + 1) % 10);
+    // Heading, formula and the empty theory table of the current scene.
+    function describeScene() {
+        const {lab} = state.scene, definition = Playground.SCENES[state.sceneIndex];
+        $('title').textContent = lab ? lab.title : definition.name;
+        $('formula').textContent = lab ? lab.formula : '';
+        $('formula').hidden = !lab;
+        $('note').textContent = lab ? lab.note : definition.description;
+        $('results').hidden = !lab;
+        const rows = $('results').tBodies[0];
+        rows.replaceChildren();
+        for (const row of lab ? lab.rows() : []) {
+            const line = rows.insertRow();
+            line.insertCell().textContent = row.name;
+            const theory = line.insertCell();
+            theory.textContent = row.theory.toFixed(3) + ' ';
+            const unit = document.createElement('small');
+            unit.textContent = row.unit;
+            theory.append(unit);
+            line.insertCell();
+        }
+    }
+
+    // Keys 1-9 pick scenes 1-9; key 0 picks scene 10. Labs have no key.
+    const sceneKey = index => index < 10 ? String((index + 1) % 10) : '';
     const sceneForKey = key => (key >= '0' && key <= '9' && key.length === 1)
         ? (key === '0' ? 9 : Number(key) - 1) : -1;
 
@@ -129,16 +168,72 @@
     const sceneDrives = () => Boolean(Playground.SCENES[state.sceneIndex].controls);
 
     function buildSceneButtons() {
-        const container = $('scenes');
-        Playground.SCENES.forEach((scene, index) => {
+        const groups = [['Theory against engine', true], ['Scenes', false]];
+        for (const [title, lab] of groups) {
+            const heading = document.createElement('h2');
+            heading.textContent = title;
+            const options = document.createElement('optgroup');
+            options.label = title;
+            $('scenes').append(heading);
+            $('pick').append(options);
+            Playground.SCENES.forEach((scene, index) => {
+                if (Boolean(scene.lab) !== lab) return;
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.dataset.scene = String(index);
+                button.title = scene.description;
+                button.setAttribute('aria-pressed', 'false');
+                button.textContent = scene.name;
+                if (sceneKey(index)) {
+                    const key = document.createElement('kbd');
+                    key.textContent = sceneKey(index);
+                    button.append(key);
+                }
+                $('scenes').append(button);
+                options.append(new Option(scene.name, String(index)));
+            });
+        }
+        $('pick').addEventListener('change', event => {
+            loadScene(Number(event.target.value), true);
+            event.target.blur(); // or the keys would keep changing the scene
+        });
+        for (const [value, label] of SPEEDS) {
             const button = document.createElement('button');
             button.type = 'button';
-            button.dataset.scene = String(index);
-            button.title = scene.description;
-            button.setAttribute('aria-pressed', 'false');
-            button.textContent = `${sceneKey(index)} ${scene.name}`;
-            container.appendChild(button);
-        });
+            button.textContent = label;
+            button.dataset.speed = String(value);
+            button.setAttribute('aria-label', value === 1 ? 'Real time' : `${value} times real time`);
+            button.addEventListener('click', () => setSpeed(value));
+            $('speeds').append(button);
+        }
+        setSpeed(1);
+    }
+
+    function setSpeed(value) {
+        state.speed = value;
+        for (const button of $('speeds').children) {
+            button.setAttribute('aria-pressed', String(Number(button.dataset.speed) === value));
+        }
+    }
+
+    function toggleOverlay(name) {
+        state[name] = !state[name];
+        $(name).setAttribute('aria-pressed', String(state[name]));
+        if (name === 'trails') for (const r of state.scene.bodies) r.trail = null;
+    }
+
+    // Wide windows show the readings unless hidden; narrow ones open them on demand.
+    function toggleReadings() {
+        const side = $('side');
+        if (matchMedia('(max-width: 1040px)').matches) {
+            const open = side.classList.toggle('open');
+            $('readingsButton').setAttribute('aria-expanded', String(open));
+        } else {
+            const hidden = side.style.display === 'none';
+            side.style.display = hidden ? '' : 'none';
+            document.body.style.gridTemplateColumns = hidden ? '' : '208px minmax(0, 1fr) 0';
+        }
+        resize();
     }
 
     function spawnShape(kind, world) {
@@ -152,7 +247,8 @@
 
     function togglePause() {
         state.paused = !state.paused;
-        $('pause').firstChild.textContent = state.paused ? 'Resume ' : 'Pause ';
+        $('pauseLabel').textContent = state.paused ? 'Play' : 'Pause';
+        $('pauseIcon').setAttribute('d', state.paused ? 'M3 1l12 7-12 7z' : 'M2 1h4v14H2zM10 1h4v14h-4z');
     }
 
     function stepOnce() {
@@ -184,6 +280,7 @@
     }
 
     function panBy(dx, dy) {
+        state.framed = false;
         state.camera.x -= dx / state.camera.zoom;
         state.camera.y += dy / state.camera.zoom;
     }
@@ -209,6 +306,7 @@
             const record = state.scene.pick(world.x, world.y);
             if (record) {
                 state.scene.beginDrag(record, world.x, world.y);
+                state.selected = record;
                 state.mode = 'drag';
             }
         }
@@ -261,6 +359,10 @@
         const key = event.key.toLowerCase();
         const scene = sceneForKey(key);
         const pan = PAN_STEP_PIXELS / state.camera.zoom;
+        if (event.target.closest && event.target.closest('select')) return;
+        // Tab must keep moving the focus for people who navigate by keyboard.
+        if (key === 'tab' && document.activeElement !== document.body) return;
+        if (key.startsWith('arrow') && (event.shiftKey || !sceneDrives() || key === 'arrowup' || key === 'arrowdown')) state.framed = false;
         // In a scene with a vehicle, Left/Right drive it; Shift+arrows still pan.
         const panHorizontally = event.shiftKey || !sceneDrives();
         if (key === 'a' || key === 'd' || ((key === 'arrowleft' || key === 'arrowright') && !event.shiftKey)) {
@@ -279,7 +381,10 @@
         else if (key === 'c') spawnShape('circle');
         else if (key === 'b') spawnShape('box');
         else if (key === 'k') spawnShape('capsule');
-        else if (key === 'tab' || (key === 'd' && !sceneDrives())) state.showHud = !state.showHud;
+        else if (key === 's') setSpeed(SPEEDS[(SPEEDS.findIndex(x => x[0] === state.speed) + 1) % SPEEDS.length][0]);
+        else if (key === 'v') toggleOverlay('velocity');
+        else if (key === 't') toggleOverlay('trails');
+        else if (key === 'tab' && !event.shiftKey) toggleReadings();
         else if (key === 'a' || key === 'd') { /* drive: handled each frame */ }
         else if (key === 'h') toggleHelp();
         else if (key === 'escape') toggleHelp(false);
@@ -297,6 +402,9 @@
     $('step').addEventListener('click', () => stepOnce());
     $('reset').addEventListener('click', () => loadScene(state.sceneIndex, false));
     $('helpButton').addEventListener('click', () => toggleHelp());
+    $('velocity').addEventListener('click', () => toggleOverlay('velocity'));
+    $('trails').addEventListener('click', () => toggleOverlay('trails'));
+    $('readingsButton').addEventListener('click', toggleReadings);
     for (const button of document.querySelectorAll('[data-spawn]')) {
         button.addEventListener('click', () => spawnShape(button.dataset.spawn,
             {x: state.camera.x + (Math.random() - 0.5) * 2, y: state.camera.y + 3}));
@@ -315,7 +423,11 @@
         const button = event.target.closest('button[data-scene]');
         if (button) loadScene(Number(button.dataset.scene), true);
     });
-    window.addEventListener('resize', resize);
+    const stageSize = new ResizeObserver(resize);
+    stageSize.observe(canvas);
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors);
+    const themeChange = new MutationObserver(readColors);
+    themeChange.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
 
     // ---- drawing --------------------------------------------------------------
 
@@ -333,32 +445,166 @@
         }
     }
 
-    function drawBody(r, dragged) {
-        const pose = Playground.renderPose(r, state.alpha);
-        const s = toScreen(pose);
-        const zoom = state.camera.zoom;
+    // World-space drawing: metres, y up, for everything except joint markers.
+    function inBodyFrame(pose, paint) {
+        const at = toScreen(pose), zoom = state.camera.zoom;
         ctx.save();
-        ctx.translate(s.x, s.y);
+        ctx.translate(at.x, at.y);
         ctx.scale(zoom, -zoom);
         ctx.rotate(pose.a);
-        bodyPath(r);
-        const active = r.sensor && state.scene.goal && state.scene.goal.inside;
-        ctx.fillStyle = dragged ? COLORS.dragged
-            : r.sensor ? (active ? COLORS.zoneActive : COLORS.zone)
-            : r.ghost ? COLORS.ghost : r.isStatic ? COLORS.fixed : COLORS.dynamic;
-        ctx.fill();
-        ctx.lineWidth = (r.sensor ? 2 : 1.5) / zoom;
-        ctx.strokeStyle = dragged ? COLORS.dragged
-            : r.sensor ? (active ? COLORS.zoneActiveOutline : COLORS.zoneOutline) : COLORS.outline;
-        if (!r.ghost) ctx.stroke();
-        if (!r.isStatic) { // orientation tick
+        paint(1 / zoom);
+        ctx.restore();
+    }
+
+    function drawBody(r, dragged) {
+        inBodyFrame(Playground.renderPose(r, state.alpha), pixel => {
+            bodyPath(r);
+            if (r.sensor) {
+                const inside = state.scene.goal && state.scene.goal.inside;
+                ctx.globalAlpha = inside ? 0.9 : 0.25;
+                ctx.fillStyle = COLORS.yellow;
+                ctx.fill();
+                ctx.globalAlpha = 1;
+                ctx.setLineDash([8 * pixel, 6 * pixel]);
+                ctx.lineWidth = 2 * pixel;
+                ctx.strokeStyle = COLORS.ink;
+                ctx.stroke();
+                return;
+            }
+            if (r.isStatic) {
+                ctx.fillStyle = r.ghost ? COLORS.line : COLORS.solid;
+                ctx.fill();
+                return;
+            }
+            const [tone, deep] = TONES[r.kind];
+            ctx.fillStyle = COLORS[tone];
+            ctx.fill();
+            // The darker half: half a disc, a triangle, or one end.
+            ctx.save();
+            ctx.clip();
             ctx.beginPath();
-            ctx.moveTo(0, 0);
-            ctx.lineTo(r.kind === 'circle' ? r.radius : r.kind === 'capsule' ? r.halfLength : r.width / 2, 0);
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+            if (r.kind === 'box') {
+                ctx.moveTo(-r.width / 2, -r.height / 2);
+                ctx.lineTo(r.width / 2, -r.height / 2);
+                ctx.lineTo(r.width / 2, r.height / 2);
+            } else if (r.kind === 'circle') {
+                ctx.arc(0, 0, r.radius, Math.PI, 2 * Math.PI);
+            } else {
+                ctx.rect(0, -r.radius, r.halfLength + r.radius, 2 * r.radius);
+            }
+            ctx.fillStyle = COLORS[deep];
+            ctx.fill();
+            ctx.restore();
+            bodyPath(r);
+            ctx.lineWidth = (dragged || r === state.selected ? 3.5 : 1.25) * pixel;
+            ctx.strokeStyle = dragged || r === state.selected ? COLORS.ink : COLORS.paper;
+            ctx.stroke();
+        });
+    }
+
+    function drawGrid() {
+        const {width, height} = viewSize(), low = toWorld(0, height), high = toWorld(width, 0);
+        const step = state.camera.zoom < 16 ? 5 : 1;
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = COLORS.grid;
+        ctx.beginPath();
+        for (let x = Math.ceil(low.x / step) * step; x <= high.x; x += step) {
+            const px = Math.round(toScreen({x, y: 0}).x) + 0.5;
+            ctx.moveTo(px, 0); ctx.lineTo(px, height);
+        }
+        for (let y = Math.ceil(low.y / step) * step; y <= high.y; y += step) {
+            const py = Math.round(toScreen({x: 0, y}).y) + 0.5;
+            ctx.moveTo(0, py); ctx.lineTo(width, py);
+        }
+        ctx.stroke();
+    }
+
+    // The ground and walls run on past the view, so the arena has no far side.
+    function drawEdge(r) {
+        const {width, height} = viewSize();
+        const from = toScreen({x: r.x - r.width / 2, y: r.y + r.height / 2}), to = toScreen({x: r.x + r.width / 2, y: 0});
+        ctx.fillStyle = COLORS.solid;
+        if (r.edge === 'floor') ctx.fillRect(0, from.y, width, Math.max(height - from.y, 0));
+        else if (r.edge === 'left') ctx.fillRect(0, from.y, Math.max(to.x, 0), Math.max(height - from.y, 0));
+        else ctx.fillRect(from.x, from.y, Math.max(width - from.x, 0), Math.max(height - from.y, 0));
+    }
+
+    // Time shown on screen: the drawn poses lag the newest step by 1 - alpha.
+    const shownTime = () => Math.max(state.scene.sceneTime - (1 - state.alpha) * state.scene.fixedTimeStep, 0);
+    const theoryHolds = () => state.scene.lab && (state.scene.lab.settles || !state.scene.disturbed);
+
+    function drawTheory() {
+        if (!theoryHolds()) return;
+        ctx.strokeStyle = COLORS.soft;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([3, 6]);
+        for (const guide of state.scene.lab.guides) {
+            ctx.beginPath();
+            for (const point of guide) { const p = toScreen(point); ctx.lineTo(p.x, p.y); }
             ctx.stroke();
         }
-        ctx.restore();
+        ctx.setLineDash([]);
+    }
+
+    // Where the theory puts each body now, drawn over the engine's body.
+    function drawGhosts() {
+        if (!theoryHolds()) return;
+        for (const ghost of state.scene.lab.ghosts(shownTime())) {
+            inBodyFrame(ghost, pixel => {
+                bodyPath(ghost.record);
+                ctx.lineWidth = (state.camera.zoom < 25 ? 1.5 : 2.5) * pixel;
+                ctx.setLineDash(state.camera.zoom < 25 ? [3 * pixel, 3 * pixel] : [6 * pixel, 5 * pixel]);
+                ctx.strokeStyle = COLORS.ink;
+                ctx.stroke();
+            });
+        }
+    }
+
+    function drawTrails() {
+        ctx.lineWidth = 2.5;
+        ctx.lineJoin = 'round';
+        for (const r of state.scene.bodies) {
+            if (r.isStatic) continue;
+            const pose = Playground.renderPose(r, state.alpha);
+            const trail = r.trail || (r.trail = []);
+            if (!state.paused) {
+                trail.push(pose);
+                if (trail.length > TRAIL_POINTS) trail.shift();
+            }
+            ctx.strokeStyle = COLORS[TONES[r.kind][0]];
+            // Four pieces, fading toward the past.
+            for (let part = 0; part < 4; ++part) {
+                const from = Math.floor(trail.length * part / 4), to = Math.floor(trail.length * (part + 1) / 4);
+                ctx.globalAlpha = 0.15 + 0.2 * part;
+                ctx.beginPath();
+                for (let i = from; i <= to && i < trail.length; ++i) { const p = toScreen(trail[i]); ctx.lineTo(p.x, p.y); }
+                ctx.stroke();
+            }
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    // One arrow per moving body: 0.15 m long for each m/s.
+    function drawVelocities() {
+        ctx.strokeStyle = ctx.fillStyle = COLORS.ink;
+        ctx.lineWidth = 2.5;
+        for (const r of state.scene.bodies) {
+            if (r.isStatic) continue;
+            const v = r.body.getVelocity(), speed = Math.hypot(v.x, v.y);
+            if (speed < 0.15) continue;
+            const pose = Playground.renderPose(r, state.alpha), from = toScreen(pose);
+            const to = toScreen({x: pose.x + 0.15 * v.x, y: pose.y + 0.15 * v.y});
+            const ux = v.x / speed, uy = -v.y / speed;
+            ctx.beginPath();
+            ctx.moveTo(from.x, from.y);
+            ctx.lineTo(to.x, to.y);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(to.x + 9 * ux, to.y + 9 * uy);
+            ctx.lineTo(to.x - 5 * uy, to.y + 5 * ux);
+            ctx.lineTo(to.x + 5 * uy, to.y - 5 * ux);
+            ctx.fill();
+        }
     }
 
     // A zig-zag between two screen points, for spring-like joints.
@@ -377,16 +623,13 @@
         ctx.stroke();
     }
 
-    const JOINT_COLORS = {weld: COLORS.weld, wheel: COLORS.wheel, spring: COLORS.spring, rope: COLORS.rope};
-
     function drawJoints() {
         const alpha = state.alpha;
-        ctx.lineWidth = 1.5;
         for (const j of state.scene.joints) {
             const a = toScreen(Playground.anchorPoint(j.a, j.localA, alpha));
             const b = toScreen(Playground.anchorPoint(j.b, j.localB, alpha));
-            const color = JOINT_COLORS[j.kind] || COLORS.joint;
-            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = COLORS.ink;
             if (j.kind === 'wheel') {
                 // The suspension stroke along the axis through the chassis anchor.
                 const axis = j.joint.getAxis();
@@ -396,8 +639,8 @@
                 const low = toScreen({x: base.x + axis.x * lower, y: base.y + axis.y * lower});
                 const high = toScreen({x: base.x + axis.x * upper, y: base.y + axis.y * upper});
                 ctx.save();
-                ctx.lineWidth = 5;
-                ctx.strokeStyle = COLORS.wheelStroke;
+                ctx.lineWidth = 7;
+                ctx.strokeStyle = COLORS.line;
                 ctx.beginPath();
                 ctx.moveTo(low.x, low.y);
                 ctx.lineTo(high.x, high.y);
@@ -426,7 +669,7 @@
                 } else {
                     ctx.rect(p.x - 3.5, p.y - 3.5, 7, 7);
                 }
-                ctx.fillStyle = COLORS.marker;
+                ctx.fillStyle = COLORS.paper;
                 ctx.fill();
                 ctx.stroke();
             }
@@ -438,8 +681,8 @@
         if (!drag) return;
         const from = toScreen(Playground.anchorPoint(drag.record, drag.localAnchor, state.alpha));
         const to = toScreen(drag.target);
-        ctx.strokeStyle = COLORS.dragged;
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = COLORS.ink;
+        ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(from.x, from.y);
         ctx.lineTo(to.x, to.y);
@@ -449,30 +692,103 @@
     function draw() {
         const dpr = canvas.width / Math.max(canvas.clientWidth, 1);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = COLORS.background;
+        ctx.fillStyle = COLORS.paper;
         ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
         const scene = state.scene;
         const dragged = scene.drag && scene.drag.record;
+        drawGrid();
         // Sensor zones first, then fixed bodies, so dynamic ones are never hidden behind them.
         for (const r of scene.bodies) if (r.sensor) drawBody(r, false);
-        for (const r of scene.bodies) if (r.isStatic && !r.sensor) drawBody(r, false);
+        for (const r of scene.bodies) if (r.edge) drawEdge(r);
+        for (const r of scene.bodies) if (r.isStatic && !r.sensor && !r.edge) drawBody(r, false);
+        drawTheory();
+        if (state.trails) drawTrails();
         for (const r of scene.bodies) if (!r.isStatic) drawBody(r, r === dragged);
         drawJoints();
+        drawGhosts();
+        if (state.velocity) drawVelocities();
         drawDragLine();
     }
 
+    // ---- readings -------------------------------------------------------------
+
+    const joules = value => value >= 1000 ? `${(value / 1000).toFixed(2)} kJ` : `${value.toFixed(1)} J`;
+
+    function sampleEnergy() {
+        const {energy, scene} = state, t = scene.sceneTime, last = energy[energy.length - 1];
+        if (last && t - last.t < CHART_INTERVAL) return;
+        energy.push({t, ...scene.energy()});
+        while (energy[0].t < t - CHART_SECONDS) energy.shift();
+    }
+
+    // Stacked areas: motion, height and spring energy; the top edge is the total.
+    function drawChart() {
+        const chart = $('chart'), {energy} = state;
+        const width = chart.clientWidth, height = chart.clientHeight, dpr = window.devicePixelRatio || 1;
+        if (width === 0 || energy.length === 0) return;
+        if (chart.width !== Math.round(width * dpr) || chart.height !== Math.round(height * dpr)) {
+            chart.width = Math.round(width * dpr);
+            chart.height = Math.round(height * dpr);
+        }
+        const c = chart.getContext('2d');
+        c.setTransform(dpr, 0, 0, dpr, 0, 0);
+        c.clearRect(0, 0, width, height);
+        const total = e => e.kinetic + e.potential + e.spring;
+        const top = Math.max(1, ...energy.map(total)) * 1.08, start = Math.max(0, state.scene.sceneTime - CHART_SECONDS);
+        const x = e => (e.t - start) / CHART_SECONDS * width, y = value => height - 1 - value / top * (height - 4);
+        const layers = [['blue', () => 0, e => e.potential], ['red', e => e.potential, e => e.potential + e.kinetic],
+            ['yellow', e => e.potential + e.kinetic, total]];
+        for (const [color, low, high] of layers) {
+            c.beginPath();
+            for (const e of energy) c.lineTo(x(e), y(high(e)));
+            for (let i = energy.length - 1; i >= 0; --i) c.lineTo(x(energy[i]), y(low(energy[i])));
+            c.fillStyle = COLORS[color];
+            c.fill();
+        }
+        c.beginPath();
+        for (const e of energy) c.lineTo(x(e), y(total(e)));
+        c.lineWidth = 2.5;
+        c.strokeStyle = COLORS.ink;
+        c.stroke();
+        c.beginPath();
+        c.moveTo(0, height - 0.5);
+        c.lineTo(width, height - 0.5);
+        c.lineWidth = 1;
+        c.stroke();
+    }
+
+    function updateLab(lab) {
+        const holds = theoryHolds();
+        const rows = $('results').tBodies[0].rows;
+        if (!state.scene.disturbed || lab.settles) lab.rows().forEach((row, i) => {
+            rows[i].cells[2].textContent = row.measured === null ? '\u2013' : row.measured.toFixed(3).replace(/^-(0\.0+)$/, '$1');
+        });
+        $('note').textContent = !holds ? 'You changed the setup, so the prediction no longer applies. Reset to compare again.'
+            : state.scene.sceneTime > lab.validUntil ? 'The run is over. Reset to watch it again.' : lab.note;
+    }
+
     function updateHud(now) {
-        if (!state.showHud) { hud.style.display = 'none'; return; }
-        hud.style.display = '';
-        if (now - state.lastHud < 200) return;
+        if (now - state.lastHud < 100) return;
         state.lastHud = now;
-        const scene = state.scene;
-        hud.textContent =
-            `${state.sceneIndex + 1}/${Playground.SCENES.length} ${Playground.SCENES[state.sceneIndex].name}\n` +
-            `bodies ${scene.bodyCount}   joints ${scene.jointCount}\n` +
-            (scene.status ? scene.status() + '\n' : '') +
-            `step   ${scene.stepMilliseconds.toFixed(2)} ms\n` +
-            `fps    ${state.fps.toFixed(0)}` + (state.paused ? '\nPAUSED' : '');
+        const {scene} = state, e = scene.energy();
+        if (scene.lab) updateLab(scene.lab);
+        $('total').textContent = joules(e.kinetic + e.potential + e.spring);
+        for (const part of ['kinetic', 'potential', 'spring']) $(part).textContent = joules(e[part]);
+        $('springPart').hidden = !scene.joints.some(j => j.kind === 'spring');
+        const picked = state.selected;
+        $('body').hidden = !picked;
+        if (picked) {
+            const v = picked.body.getVelocity();
+            $('bodyName').textContent = {circle: 'Circle', box: 'Box', capsule: 'Capsule'}[picked.kind];
+            $('bodyMass').textContent = `${picked.body.getMass().toFixed(2)} kg`;
+            $('bodySpeed').textContent = `${Math.hypot(v.x, v.y).toFixed(2)} m/s`;
+            $('bodySpin').textContent = `${picked.body.getAngularVelocity().toFixed(2)} rad/s`;
+        }
+        const facts = [`${scene.bodies.filter(r => !r.isStatic).length} moving bodies`, `${scene.jointCount} joints`,
+            `${scene.stepMilliseconds.toFixed(2)} ms per step`, `${state.fps.toFixed(0)} fps`];
+        if (scene.status) facts.unshift(scene.status());
+        $('hud').replaceChildren(...facts.map(fact => Object.assign(document.createElement('span'), {textContent: fact})));
+        drawChart();
     }
 
     // ---- loop -----------------------------------------------------------------
@@ -488,8 +804,10 @@
             }
             if (!state.paused) {
                 state.scene.input.throttle = sceneDrives() ? throttle() : 0;
-                state.alpha = state.scene.advanceFrame(elapsed).alpha;
+                state.alpha = state.scene.advanceFrame(Math.min(elapsed, 0.1) * state.speed).alpha;
                 state.scene.cull();
+                if (state.selected && !state.scene.bodies.includes(state.selected)) state.selected = null;
+                sampleEnergy();
             }
             draw();
             updateHud(now);
@@ -502,21 +820,22 @@
 
     function start(physics) {
         state.physics = physics;
-        buildSceneButtons();
-        loadScene(0, true);
+        readColors();
         resize();
+        buildSceneButtons();
+        loadScene(Playground.SCENES.findIndex(scene => scene.name === FIRST_SCENE), true);
         // Read-only view of the running state, for debugging from the console.
         window.playgroundDebug = () => ({
             scene: Playground.SCENES[state.sceneIndex].name, bodies: state.scene.bodyCount,
             joints: state.scene.jointCount, paused: state.paused, stepMs: state.scene.stepMilliseconds,
             fps: state.fps, sceneTime: state.scene.sceneTime, camera: {...state.camera},
+            speed: state.speed, disturbed: state.scene.disturbed, rows: state.scene.lab ? state.scene.lab.rows() : [],
             mode: state.mode, dragging: Boolean(state.scene.drag), failed: state.failed,
             throttle: state.scene.input.throttle, status: state.scene.status ? state.scene.status() : '',
         });
         requestAnimationFrame(frame);
     }
 
-    resize();
     if (window.playgroundLoadFailed || typeof window.createPhysicsEngineModule !== 'function') {
         fail('Could not load physics_engine.js. Serve this folder over HTTP (for example ' +
             '"python -m http.server" from build-wasm/wasm) after building the WebAssembly target; ' +

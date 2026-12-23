@@ -164,6 +164,64 @@ function sceneIndexByName(name) {
     return index;
 }
 
+// Largest difference allowed between theory and engine for each lab row, in
+// the row's unit. Measured differences are two to five times smaller.
+const LAB_RUNS = {
+    Projectiles: {seconds: 2.5, limit: () => 0.001},
+    Pendulums: {seconds: 20, limit: () => 0.004},
+    Slopes: {seconds: 3, limit: () => 0.002},
+    Collisions: {seconds: 2.4, limit: () => 0.001},
+    Springs: {seconds: 12, limit: row => row.theory === 0 ? 0.03 : 0.005},
+    Catenary: {seconds: 30, limit: () => 0.02},
+};
+
+// Every lab agrees with its closed form, its ghosts follow the bodies, and it
+// notices when the user interferes.
+function runLabs(physics, report) {
+    for (const [name, {seconds, limit}] of Object.entries(LAB_RUNS)) {
+        const scene = Playground.createScene(physics, sceneIndexByName(name));
+        try {
+            const first = scene.energy();
+            const start = first.kinetic + first.potential + first.spring;
+            let ghostGap = 0, worst = 0;
+            for (let i = 0; i < Math.round(seconds / scene.fixedTimeStep); ++i) {
+                scene.stepOnce();
+                for (const ghost of scene.lab.ghosts(scene.sceneTime)) {
+                    ghostGap = Math.max(ghostGap, Math.hypot(ghost.x - ghost.record.x, ghost.y - ghost.record.y));
+                }
+                const e = scene.energy();
+                assert.ok(e.kinetic + e.potential + e.spring < start * 1.0005, `${name} gained energy`);
+            }
+            for (const row of scene.lab.rows()) {
+                assert.notEqual(row.measured, null, `${name}: "${row.name}" was never measured`);
+                const gap = Math.abs(row.measured - row.theory);
+                assert.ok(gap <= limit(row), `${name}: "${row.name}" is ${row.measured}, theory ${row.theory}`);
+                worst = Math.max(worst, gap);
+            }
+            // A large pendulum swing drifts out of phase slowly.
+            assert.ok(ghostGap < 0.1, `${name}: a ghost is ${ghostGap} m off its body`);
+            report.push(`${name}: worst row off by ${worst.toFixed(4)}, ghosts within ${ghostGap.toFixed(4)} m`);
+            assert.equal(scene.disturbed, false);
+            const body = scene.bodies.find(r => !r.isStatic);
+            scene.beginDrag(body, body.x, body.y);
+            assert.equal(scene.disturbed, true, `${name} notices a drag`);
+        } finally {
+            scene.dispose();
+        }
+    }
+    // Closed forms against known values.
+    const {agm, pendulumPeriod, pendulumAngle, collide, oscillator, catenaryParameter} = require('./labs.js');
+    assert.ok(Math.abs(agm(1, Math.SQRT1_2) - 0.8472130847939792) < 1e-14); // Gauss
+    assert.ok(Math.abs(pendulumPeriod(1, Math.PI / 2, 1) - 7.416298709205487) < 1e-12); // 4 K(1/sqrt 2)
+    const period = pendulumPeriod(2, 2.5);
+    assert.ok(Math.abs(pendulumAngle(2, 2.5, 0) - 2.5) < 1e-7 && Math.abs(pendulumAngle(2, 2.5, period) - 2.5) < 1e-6);
+    assert.ok(Math.abs(pendulumAngle(2, 2.5, period / 4)) < 1e-9 && Math.abs(pendulumAngle(2, 2.5, period / 2) + 2.5) < 1e-6);
+    assert.deepEqual(collide(1, 3, 1, 0, 1), [0, 3]);
+    for (const zeta of [0, 0.5, 1, 2]) assert.equal(oscillator(2, 3, zeta, 0), 2);
+    const a = catenaryParameter(12, 16.8);
+    assert.ok(Math.abs(2 * a * Math.sinh(6 / a) - 16.8) < 1e-9);
+}
+
 // Steps until `done()` is true or `limit` steps pass; returns the steps taken.
 function stepUntil(scene, limit, done) {
     let steps = 0;
@@ -322,7 +380,8 @@ function runGallery(physics, report) {
     assert.equal(typeof physics.boundaryTestStats, 'function', 'configure PHYSICS_WASM_BOUNDARY_TEST_PROBES=ON');
     assert.equal(typeof physics.count_emval_handles, 'function', 'probe builds must export the emval counter');
     assert.equal(typeof physics.addGravity, 'function', 'module is older than the addGravity binding');
-    assert.equal(Playground.SCENES.length, 10);
+    assert.equal(Playground.SCENES.filter(scene => !scene.lab).length, 10);
+    assert.equal(Playground.SCENES.filter(scene => scene.lab).length, 6);
 
     const {facade, created} = trackHandles(physics);
     const snapshot = () => ({...physics.boundaryTestStats(), emval: physics.count_emval_handles()});
@@ -337,6 +396,7 @@ function runGallery(physics, report) {
         runInteraction(facade);
         runCar(facade, behaviour);
         runGallery(facade, behaviour);
+        runLabs(facade, behaviour);
         // Body and joint counts are the same every time a scene is rebuilt.
         const serialized = JSON.stringify(counts);
         if (firstCounts === null) firstCounts = serialized;
@@ -366,5 +426,5 @@ function runGallery(physics, report) {
     for (const line of behaviour) console.log(line);
     console.log(`handles created and deleted: ${created.length}; heap ${baseline.heap} -> ${after.heap}, ` +
         `emval ${baseline.emval} -> ${after.emval}`);
-    console.log(`PASS: web playground, 10 scenes x ${STEPS} fixed steps, interaction, handle lifetimes`);
+    console.log(`PASS: web playground, ${Playground.SCENES.length} scenes x ${STEPS} fixed steps, interaction, handle lifetimes`);
 })().catch(error => { console.error(error); process.exit(1); });

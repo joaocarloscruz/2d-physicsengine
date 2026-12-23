@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The web playground has a new design, with a live energy chart, readings for the
+  body you grab, slow motion, velocity arrows, trails, a dark theme and a layout for
+  phones. Six new labs draw the exact solution over the simulation and compare the
+  numbers. See [web playground](docs/web-playground.md#labs).
 - Pendulums and other jointed bodies that touch nothing keep their energy. They now
   take a RATTLE step, which is symplectic. Before, a pendulum released at 140 degrees
   lost 44% of its energy in five minutes and had a period 18% too short, one released
