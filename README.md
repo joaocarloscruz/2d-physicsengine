@@ -216,6 +216,7 @@ The benchmarks need tests enabled. Programs marked "CTest" run in the smoke chec
 - [WebAssembly build and JavaScript API](docs/webassembly.md)
 - [WebAssembly exception boundary](docs/wasm-exception-boundary.md)
 - [Web playground](docs/web-playground.md)
+- [Energy and accuracy](docs/energy-and-accuracy.md)
 - [SFML visualizer](visualization/README.md)
 
 **Validation and experiments**

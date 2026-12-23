@@ -34,14 +34,14 @@ TEST_CASE("Distance spring oscillates at the requested frequency", "[distance-sp
             world.step(float(h));
         }
         const auto measured = JointOscillation::Measure(samples, h);
-        const auto oracle = JointOscillation::BackwardEuler(2, 0.1, h);
+        const auto oracle = JointOscillation::Midpoint(2, 0.1, h);
         INFO("h " << h << ": measured " << measured.frequency << " Hz zeta " << measured.dampingRatio
                   << ", oracle " << oracle.frequency << " Hz zeta " << oracle.dampingRatio);
         REQUIRE(measured.peaks >= 3);
         CHECK(measured.frequency == Catch::Approx(oracle.frequency).epsilon(0.005));
         CHECK(measured.dampingRatio == Catch::Approx(oracle.dampingRatio).epsilon(0.02));
         CHECK(measured.frequency == Catch::Approx(2).epsilon(h > 0.01 ? 0.02 : 0.002));
-        if (h < 0.01) CHECK(measured.dampingRatio == Catch::Approx(0.1).margin(0.01));
+        CHECK(measured.dampingRatio == Catch::Approx(0.1).margin(0.002));
     }
 }
 

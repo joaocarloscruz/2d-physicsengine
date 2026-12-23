@@ -319,6 +319,7 @@ elseif(BUILD_TESTING)
         ${TESTS_SRC_DIR}/test_legacy_corrections.cpp
         ${TESTS_SRC_DIR}/test_ccd_spin.cpp
         ${TESTS_SRC_DIR}/test_kinematic.cpp
+        ${TESTS_SRC_DIR}/test_energy.cpp
         ${TESTS_SRC_DIR}/test_fixed_rotation.cpp
         ${TESTS_SRC_DIR}/test_seams.cpp
         ${TESTS_SRC_DIR}/test_speculative_contacts.cpp

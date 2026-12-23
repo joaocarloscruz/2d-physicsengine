@@ -71,6 +71,31 @@ struct Geometry {
 D2 PointVelocity(const RigidBody &b, D2 r) {
     return Double(b.velocity) + D2{-r.y, r.x} * b.angularVelocity;
 }
+D2 Turn(D2 r, double angle) {
+    const double c = std::cos(angle), s = std::sin(angle);
+    return {r.x * c - r.y * s, r.x * s + r.y * c};
+}
+D2 Turning(D2 r, double rate) { return D2{-r.y, r.x} * rate; }
+// Lever arms and anchor separation after moving with the current velocities
+// for h, without changing the poses.
+struct EndGeometry {
+    D2 ra, rb, delta;
+    EndGeometry(const Geometry &g, const RigidBody &a, const RigidBody &b, double h) {
+        ra = Turn(g.ra, h * a.angularVelocity);
+        rb = Turn(g.rb, h * b.angularVelocity);
+        delta = g.delta + (Double(b.velocity) - Double(a.velocity)) * h + (rb - g.rb) - (ra - g.ra);
+    }
+};
+// A RATTLE step needs the constraint directions to turn by well under a
+// quarter circle.
+constexpr double MaxSwingTurn = 0.75;
+bool TurnsSlowly(const RigidBody &a, const RigidBody &b, double h) {
+    return h * std::max(std::abs(a.angularVelocity), std::abs(b.angularVelocity)) <= MaxSwingTurn;
+}
+D2 Direction(D2 d) {
+    const double length = std::hypot(d.x, d.y);
+    return length != 0 ? d * (1 / length) : D2{1, 0};
+}
 struct Proposal {
     Vector2 linear;
     float angular;
@@ -274,6 +299,7 @@ void IJoint::prepareStep(float deltaTime) {
         throw std::invalid_argument("Joint step duration must be finite and non-negative.");
     Validate(*a);
     Validate(*b);
+    startMotion = {a->velocity, b->velocity, a->angularVelocity, b->angularVelocity};
 }
 
 void IJoint::matchSubsteps(int substeps, float substepDuration) {
@@ -435,6 +461,76 @@ void DistanceJoint::solveSubstep(const SubstepSoftness &soft, bool useBias) {
                 : Checked(-speed / k);
     Apply(*a, *b, g.ra, g.rb, n * lambda, false);
     impulse = Checked(impulse + lambda);
+}
+
+bool DistanceJoint::supportsSwing() const {
+    if (stepDuration <= 0 || minLength != maxLength || !TurnsSlowly(*a, *b, stepDuration)) return false;
+    const Geometry g(*a, *b, localA, localB);
+    const D2 velocity = PointVelocity(*b, g.rb) - PointVelocity(*a, g.ra);
+    const double distance = std::hypot(g.delta.x, g.delta.y);
+    return stepDuration * std::hypot(velocity.x, velocity.y) <= MaxSwingTurn * distance;
+}
+void DistanceJoint::warmStartDrift(float factor) {
+    double &total = rigid() ? impulse : springImpulse;
+    total *= 0.5 * factor;
+    driftImpulse = total;
+    const Geometry g(*a, *b, localA, localB);
+    startSpeed = 0;
+    if (!rigid()) {
+        // Before this step's loads: World added half of them already.
+        const D2 velocity = (Double(startMotion.velocityB) + Turning(g.rb, startMotion.angularB)) -
+                            (Double(startMotion.velocityA) + Turning(g.ra, startMotion.angularA));
+        startSpeed = velocity.dot(Direction(g.delta));
+    }
+    if (total != 0) Apply(*a, *b, g.ra, g.rb, Direction(g.delta) * total, false);
+}
+void DistanceJoint::solveDrift() {
+    const double h = stepDuration;
+    const Geometry g(*a, *b, localA, localB);
+    const EndGeometry e(g, *a, *b, h);
+    const D2 n = Direction(g.delta), n1 = Direction(e.delta);
+    const double distance = std::hypot(g.delta.x, g.delta.y),
+                 change = std::hypot(e.delta.x, e.delta.y) - distance;
+    double lambda = 0;
+    if (rigid()) {
+        // Length change at the end pose per unit of impulse at the start
+        // pose. An error already there is left to the position projection.
+        const double k0 = InverseEffectiveMass(*a, *b, g.ra, g.rb, n);
+        const double k = (double(a->inverseMass) + b->inverseMass) * n.dot(n1) +
+                         a->inverseInertia * g.ra.cross(n) * e.ra.cross(n1) +
+                         b->inverseInertia * g.rb.cross(n) * e.rb.cross(n1);
+        lambda = Checked(-change / h / std::max(k, 0.5 * k0));
+    } else {
+        // Half of the spring and damper impulse, taken at the point theta of
+        // the way through the step. At one half (the midpoint rule) it adds
+        // no damping of its own. Above about one radian per step that rule
+        // rings, so theta moves to 1, backward Euler, which settles.
+        const double omega = 2 * Pi * springFrequency, stiffness = omega * omega,
+                     damping = 2 * springDamping * omega;
+        const double theta = std::clamp(0.5 * std::max(omega, damping) * h, 0.5, 1.0);
+        const double k = InverseEffectiveMass(*a, *b, g.ra, g.rb, n);
+        const double speed = (PointVelocity(*b, g.rb) - PointVelocity(*a, g.ra)).dot(n);
+        const double wanted = -0.5 * h / k *
+            (stiffness * (distance - length + theta * change) +
+             damping * (startSpeed + theta * 2 * (speed - startSpeed)));
+        lambda = Checked((wanted - driftImpulse) / (1 + h * theta * (0.5 * h * stiffness + damping)));
+    }
+    Apply(*a, *b, g.ra, g.rb, n * lambda, false);
+    driftImpulse = Checked(driftImpulse + lambda);
+}
+void DistanceJoint::warmStartKick(float) {
+    // The spring's second half equals its first; the rigid row solves its own.
+    if (!rigid()) springImpulse = driftImpulse;
+    const double total = rigid() ? impulse : springImpulse;
+    if (total == 0) return;
+    const Geometry g(*a, *b, localA, localB);
+    Apply(*a, *b, g.ra, g.rb, Direction(g.delta) * total, false);
+}
+void DistanceJoint::solveKick() {
+    if (rigid()) solveVelocity();
+}
+void DistanceJoint::finishSwing() {
+    (rigid() ? impulse : springImpulse) += driftImpulse;
 }
 
 RevoluteJoint::RevoluteJoint(RigidBodyPtr a, RigidBodyPtr b, Vector2 la, Vector2 lb)
@@ -624,5 +720,30 @@ void RevoluteJoint::solveSubstep(const SubstepSoftness &soft, bool useBias) {
     const D2 impulse = target * soft.massScale - D2{pointImpulseX, pointImpulseY} * soft.impulseScale;
     Apply(*a, *b, g.ra, g.rb, impulse, false);
     accumulatePoint(impulse);
+}
+bool RevoluteJoint::supportsSwing() const {
+    return stepDuration > 0 && !motorEnabled && !limitsEnabled && TurnsSlowly(*a, *b, stepDuration);
+}
+void RevoluteJoint::warmStartDrift(float factor) {
+    driftImpulseX = pointImpulseX *= 0.5 * factor;
+    driftImpulseY = pointImpulseY *= 0.5 * factor;
+    if (driftImpulseX == 0 && driftImpulseY == 0) return;
+    const Geometry g(*a, *b, localA, localB);
+    Apply(*a, *b, g.ra, g.rb, {driftImpulseX, driftImpulseY}, false);
+}
+void RevoluteJoint::solveDrift() {
+    const Geometry g(*a, *b, localA, localB);
+    const EndGeometry e(g, *a, *b, stepDuration);
+    // An error already there is left to the position projection.
+    const D2 change = (e.delta - g.delta) * (-1 / double(stepDuration));
+    const D2 impulse = SolvePointMass(*a, *b, g.ra, g.rb, change);
+    Apply(*a, *b, g.ra, g.rb, impulse, false);
+    driftImpulseX = Checked(driftImpulseX + impulse.x);
+    driftImpulseY = Checked(driftImpulseY + impulse.y);
+}
+void RevoluteJoint::warmStartKick(float) { warmStart(1); }
+void RevoluteJoint::finishSwing() {
+    pointImpulseX += driftImpulseX;
+    pointImpulseY += driftImpulseY;
 }
 } // namespace PhysicsEngine

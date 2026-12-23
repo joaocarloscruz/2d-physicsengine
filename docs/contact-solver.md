@@ -35,7 +35,10 @@ in the Box2D order with speculative contacts:
    Box2D v3). The bounce targets `e` times the approach speed at the moment of
    contact, `sqrt(v0^2 - 2 a s)` from the start-of-step relative velocity and
    load, not the end-of-step prediction, which includes the load for the part
-   of the step after contact and made `e = 1` gain energy.
+   of the step after contact and made `e = 1` gain energy. The two points of a
+   flat contact are solved together. A bounce that would add more energy than
+   the contact absorbed is cut to break even; see
+   [energy and accuracy](energy-and-accuracy.md#bounces).
 6. Run CCD sweeps.
 7. Detect contacts again at the integrated poses and iterate position
    constraints on those manifolds. Contact events, statistics and the

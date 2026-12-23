@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Pendulums and other jointed bodies that touch nothing keep their energy. They now
+  take a RATTLE step, which is symplectic. Before, a pendulum released at 140 degrees
+  lost 44% of its energy in five minutes and had a period 18% too short, one released
+  at 20 degrees gained 52%, and a double pendulum could lose 70%. Now the period is
+  within 0.02% and the energy within 0.6%. See
+  [energy and accuracy](docs/energy-and-accuracy.md).
+- Distance springs between such bodies no longer damp themselves: a 2 Hz spring with
+  damping ratio 0.1 measures 0.099 instead of 0.200. Scenes tuned around the old
+  extra damping need a higher `dampingRatio`.
+- Two flat faces that meet bounce at the full restitution. `e = 1` used to return 95%
+  of the closing speed and leave the bodies spinning.
 - `RigidBody::SetFixedRotation(true)` keeps a dynamic body from turning, for
   characters that must stay upright. It works with every contact and joint, in both
   step orders. Bound in WebAssembly as `setFixedRotation` and `hasFixedRotation`.

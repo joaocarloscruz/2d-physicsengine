@@ -49,4 +49,15 @@ inline Measured BackwardEuler(double frequency, double dampingRatio, double h) {
     m.dampingRatio = -effective.real() / std::abs(effective);
     return m;
 }
+// The same for the implicit midpoint rule: (1 + h*s/2) / (1 - h*s/2). An
+// undamped root stays on the unit circle, so it adds no damping.
+inline Measured Midpoint(double frequency, double dampingRatio, double h) {
+    const double omega = 2 * Pi * frequency;
+    const std::complex<double> s(-dampingRatio * omega, omega * std::sqrt(1 - dampingRatio * dampingRatio));
+    const std::complex<double> effective = std::log((1.0 + 0.5 * h * s) / (1.0 - 0.5 * h * s)) / h;
+    Measured m;
+    m.frequency = std::abs(effective) / (2 * Pi);
+    m.dampingRatio = -effective.real() / std::abs(effective);
+    return m;
+}
 }

@@ -50,12 +50,27 @@ protected:
         (void)allowance;
         return solvePosition(tolerance, maxCorrection);
     }
+    // RATTLE step for a group of joints that touches nothing: a half step of
+    // the loads, impulses along the start pose's constraint directions that
+    // put the end-of-step pose on the constraint (the drift), then the other
+    // half of the loads and a velocity solve at the end pose (the kick). It is
+    // symmetric in time and symplectic, so swinging bodies neither gain nor
+    // lose energy over time, which the single solve does. False when the step
+    // is too coarse for this joint or a row (motor, stop) needs that solve.
+    virtual bool supportsSwing() const { return false; }
+    virtual void warmStartDrift(float factor) { (void)factor; }
+    virtual void solveDrift() {}
+    virtual void warmStartKick(float factor) { warmStart(factor); }
+    virtual void solveKick() { solveVelocity(); }
+    virtual void finishSwing() {} // back to one impulse per step
     virtual void scaleImpulses(double factor) { (void)factor; }
     virtual void setSubstepDuration(float duration) { (void)duration; }
     RigidBodyPtr a, b;
     Vector2 localA, localB;
     bool collideConnected = false;
     int impulseSubsteps = 1;
+    struct Motion { Vector2 velocityA, velocityB; double angularA = 0, angularB = 0; };
+    Motion startMotion; // velocities at prepareStep, before the step's loads
 };
 using JointPtr = std::shared_ptr<IJoint>;
 
@@ -88,12 +103,20 @@ protected:
     void scaleImpulses(double factor) override;
     void setSubstepDuration(float duration) override { stepDuration = duration; }
     bool solveSubstepPosition(float allowance, float tolerance, float maxCorrection) override;
+    bool supportsSwing() const override;
+    void warmStartDrift(float factor) override;
+    void solveDrift() override;
+    void warmStartKick(float factor) override;
+    void solveKick() override;
+    void finishSwing() override;
 private:
     bool projectPosition(float tolerance, float maxCorrection, float allowance);
     bool rigid() const { return springFrequency == 0 && minLength == maxLength; }
     float length;
     bool warmStartable = false;
     double impulse = 0; // along the A-to-B anchor direction
+    double driftImpulse = 0; // first half of a RATTLE step
+    double startSpeed = 0;   // anchor speed before the step's loads
     float springFrequency = 0, springDamping = 0;
     float minLength, maxLength;
     float stepDuration = 0;
@@ -129,6 +152,11 @@ protected:
     void scaleImpulses(double factor) override;
     void setSubstepDuration(float duration) override { stepDuration = duration; }
     bool solveSubstepPosition(float allowance, float tolerance, float maxCorrection) override;
+    bool supportsSwing() const override;
+    void warmStartDrift(float factor) override;
+    void solveDrift() override;
+    void warmStartKick(float factor) override;
+    void finishSwing() override;
 private:
     bool projectPosition(float tolerance, float maxCorrection, float allowance);
     bool motorEnabled = false;
@@ -144,5 +172,6 @@ private:
     double upperImpulse = 0;
     double lockImpulse = 0;                      // equal limits: angular row
     double pointImpulseX = 0, pointImpulseY = 0; // on B at the anchor
+    double driftImpulseX = 0, driftImpulseY = 0; // first half of a RATTLE step
 };
 }

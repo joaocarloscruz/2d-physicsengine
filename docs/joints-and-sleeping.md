@@ -7,6 +7,10 @@ holds a positive anchor separation; a revolute joint holds the anchors together
 while permitting relative rotation. Getters report the current world-space anchors.
 Removing a body removes its attached joints. Removing a joint wakes both endpoints.
 
+Jointed bodies that touch nothing take a step that keeps their energy; see
+[energy and accuracy](energy-and-accuracy.md#swings). The rest of this page is about
+the solve used otherwise.
+
 Joint and contact velocity constraints are solved in the same passes, before
 positions are integrated, so a chain resting on a box or a ragdoll on the
 ground gets impulses that satisfy both. Joints are warm-started with the

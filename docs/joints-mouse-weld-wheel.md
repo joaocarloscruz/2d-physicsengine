@@ -12,6 +12,11 @@ changing any state. Body validation, double-precision internals and
 
 ## Soft constraints
 
+A distance spring between bodies that touch nothing is integrated with the implicit
+midpoint rule and has no numerical damping; see
+[energy and accuracy](energy-and-accuracy.md#springs). The rest of this section is
+about the other cases.
+
 The mouse joint, the wheel suspension, the soft rows of a weld and the distance
 spring use one formulation: Box2D v3's soft step (`b2MakeSoft`, from Erin
 Catto's Solver2D notes). For a row with effective mass `M`, frequency `f` Hz,
@@ -38,8 +43,9 @@ the requested values. Measured, free body, no gravity:
 
 | Case | Step | Measured f, zeta | Backward Euler f, zeta | Requested |
 | --- | --- | --- | --- | --- |
-| Mouse, weld, distance spring | 1/60 s | 1.9626 Hz, 0.2002 | 1.9625 Hz, 0.2002 | 2 Hz, 0.1 |
+| Mouse, weld | 1/60 s | 1.9626 Hz, 0.2002 | 1.9625 Hz, 0.2002 | 2 Hz, 0.1 |
 | Same | 1/1000 s | 1.9987 Hz, 0.1062 | 1.9987 Hz, 0.1062 | 2 Hz, 0.1 |
+| Distance spring (midpoint rule) | 1/60 s | 1.9929 Hz, 0.0993 | | 2 Hz, 0.1 |
 | Wheel suspension | 1/60 s | 2.8601 Hz, 0.3379 | 2.8602 Hz, 0.3379 | 3 Hz, 0.2 |
 | Wheel suspension | 1/1000 s | 2.9942 Hz, 0.2090 | 2.9942 Hz, 0.2090 | 3 Hz, 0.2 |
 
@@ -179,7 +185,7 @@ steps later.
 
 ## DistanceJoint spring and range
 
-Additive options; defaults leave the joint rigid and bit-identical to before.
+Additive options; by default the joint is rigid.
 
 - `setSpring(frequency, dampingRatio)` makes the length soft around `length`
   (frequency 0, the default, is rigid). A hanging bob on a 1 Hz spring sits at
