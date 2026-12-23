@@ -110,7 +110,7 @@ function runInteraction(physics) {
         assert.equal(scene.jointCount, jointsBeforeDrag);
         const {joint: dragJoint, ground: dragGround} = scene.drag;
         assert.equal(dragJoint.getFrequency(), 5);
-        assert.ok(Math.abs(dragJoint.getMaxForce() - 1000 * ball.body.getMass()) < 1e-3, 'drag force cap is 1000 * mass');
+        assert.ok(Math.abs(dragJoint.getMaxForce() - 200 * ball.body.getMass()) < 1e-3, 'drag force cap is 200 * mass');
         scene.setDragTarget(-6, 3);
         for (let i = 0; i < 180; ++i) scene.stepOnce();
         const p = ball.body.getPosition();

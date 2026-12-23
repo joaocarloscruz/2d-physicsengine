@@ -78,7 +78,7 @@ lab table and the car's drive buttons work. Set `PLAYWRIGHT_CHANNEL=chrome` to u
 
 | Input | Action |
 | --- | --- |
-| Left drag on a body | Drag it with a `MouseJoint` (5 Hz spring, force cap 1000 times the body mass) |
+| Left drag on a body | Drag it with a `MouseJoint` (5 Hz spring, force cap 200 N per kilogram, about 20 times its weight) |
 | Left drag on empty space, middle or right drag | Pan the camera |
 | Mouse wheel | Zoom at the cursor (10 to 300 pixels per metre) |
 | Two fingers | Pinch to zoom, move together to pan; lets go of a dragged body |
@@ -105,7 +105,7 @@ The readings show the energy of the last eight seconds, split into motion (kinet
 height (potential, from the floor) and distance springs, the mass, speed and spin of
 the last body you grabbed, body and joint counts, a smoothed wall-clock cost of one
 fixed step, and the frame rate. Energy in welds and wheel suspensions is not counted.
-On a narrow window the readings open with the Readings button.
+On a narrow window the Readings button opens them next to the simulation.
 
 ## Labs
 

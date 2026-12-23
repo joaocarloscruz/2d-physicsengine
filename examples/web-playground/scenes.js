@@ -22,7 +22,7 @@
     // The engine solves the mouse spring implicitly, which adds numerical
     // damping at 60 Hz; 0.9 settles like the old critically damped spring.
     const DRAG_DAMPING = 0.9;
-    const DRAG_FORCE_PER_MASS = 1000;
+    const DRAG_FORCE_PER_MASS = 200; // about 20 times the weight
     const CAR_TOP_SPEED = 16;    // rear wheel, rad/s
     const CAR_DRIVE_TORQUE = 16; // N m
     const CAR_IDLE_TORQUE = 1.5; // light brake so the car stays put

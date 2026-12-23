@@ -170,10 +170,11 @@ async function testTouch(browser, url, errors) {
     await page.selectOption('#pick', '0');
     assert.equal(await page.isVisible('#drive'), false, 'other scenes have no drive buttons');
 
-    // The readings open over the lower part of the simulation.
+    // The readings open below the simulation, which shrinks to make room.
     assert.equal(await page.isVisible('#side'), false);
     await page.tap('#readingsButton');
     assert.equal(await page.isVisible('#side'), true, 'the Readings button opens the panel');
+    await checkLayout(page); // beside the simulation, not over it
     await page.tap('#readingsButton');
 
     // Spreading two fingers from 100 to 200 pixels doubles the zoom and keeps

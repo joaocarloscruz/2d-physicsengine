@@ -98,13 +98,13 @@
             #title { font-size: 26px; } #side { gap: 14px; padding-top: 14px; }
         }
         @media (max-width: 1040px) {
-            body { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); grid-template-areas: "rail" "stage" "bar"; }
+            body { grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr); grid-template-areas: "rail" "stage" "side" "bar"; }
             #rail { display: flex; align-items: center; gap: 12px; overflow: visible;
                 padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left)); }
             #brand { padding: 0; font-size: 0; } #brand svg { width: 60px; margin: 0; }
             #scenes { display: none; }
             #pick { display: block; flex: 1; height: 52px; border: 0; background: transparent; color: #141414; font-size: 20px; font-weight: 600; color-scheme: light; }
-            #side { grid-area: stage; z-index: 1; background: var(--paper); border: 0; border-top: 3px solid var(--ink); align-self: end; max-height: min(62%, 460px);
+            #side { border: 0; border-top: 3px solid var(--ink); max-height: 46vh; max-height: 46dvh;
                 display: none; padding: 16px; gap: 14px; }
             #side.open { display: flex; }
             #title { font-size: 24px; } #chart { height: 84px; }
@@ -117,7 +117,10 @@
             #bar #pause { width: 96px; }
             #drive { bottom: 12px; }
         }
-        @media (max-width: 1040px) and (max-height: 480px) { #side { max-height: 100%; width: min(380px, 100%); justify-self: end; height: 100%; } #pick { height: 44px; } #bar button { min-height: 44px; } }
+        @media (max-width: 1040px) and (max-height: 480px) {
+            body { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) auto; grid-template-areas: "rail rail" "stage side" "bar bar"; }
+            #side { width: 340px; max-height: none; border: 0; border-left: 3px solid var(--ink); }
+            #pick { height: 44px; } #bar button { min-height: 44px; } }
         #bar kbd { font: inherit; font-size: 14px; color: var(--soft); }
         #bar #pause kbd { color: inherit; opacity: .65; }
         @media (hover: none) { kbd { display: none !important; } }
