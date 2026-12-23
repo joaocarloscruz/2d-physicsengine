@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `RigidBody::SetFixedRotation(true)` keeps a dynamic body from turning, for
+  characters that must stay upright. It works with every contact and joint, in both
+  step orders. Bound in WebAssembly as `setFixedRotation` and `hasFixedRotation`.
+  See [fixed rotation](docs/kinematic-bodies.md#fixed-rotation).
 - A bounce no longer adds energy. Restitution sets the speed at the contact
   point, and on an oblique hit with friction that could take more energy than the
   impact absorbed: about 2% of random hits gained some, up to 3.4 times the energy

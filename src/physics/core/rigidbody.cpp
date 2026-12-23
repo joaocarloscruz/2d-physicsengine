@@ -57,7 +57,8 @@ namespace PhysicsEngine {
         }
         void ValidateInverseProperties(const RigidBody& body) {
             if (!std::isfinite(body.inverseMass) || body.inverseMass <= 0 ||
-                !std::isfinite(body.inverseInertia) || body.inverseInertia <= 0)
+                !std::isfinite(body.inverseInertia) || body.inverseInertia < 0 ||
+                (body.inverseInertia == 0 && !body.HasFixedRotation()))
                 throw std::invalid_argument("Dynamic RigidBody inverse mass and inertia must be positive and finite.");
         }
         void ValidateMaterial(const Material& material) {
@@ -280,7 +281,7 @@ namespace PhysicsEngine {
     void RigidBody::SetAngularVelocity(float w) {
         ValidateFinite(w);
         Wake();
-        angularVelocity = w;
+        angularVelocity = fixedRotation && !isStatic ? 0.0f : w;
     }
 
     void RigidBody::SetPosition(const Vector2& p) {
@@ -314,7 +315,21 @@ namespace PhysicsEngine {
         Wake();
         inverseMass = nextInverseMass;
         inertia = nextInertia;
+        inverseInertia = fixedRotation ? 0.0f : nextInverseInertia;
+    }
+
+    void RigidBody::SetFixedRotation(bool enabled) {
+        if (fixedRotation == enabled) return;
+        if (isStatic) {
+            fixedRotation = enabled;
+            return;
+        }
+        const float nextInverseInertia = enabled ? 0.0f : 1.0f / inertia;
+        // Bodies leaning on this one feel the change; see SetSensor.
+        Wake(); contactWakeRequested = true;
+        fixedRotation = enabled;
         inverseInertia = nextInverseInertia;
+        if (enabled) angularVelocity = 0;
     }
 
     void RigidBody::SetCollisionCategoryBits(std::uint32_t bits) {

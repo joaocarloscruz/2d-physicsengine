@@ -155,6 +155,12 @@ function testKinematicBody(physics) {
     assert.ok(platform.getPosition().x > 1.9);
     assert.ok(Math.abs(rider.getPosition().x - platform.getPosition().x) < 0.05,
         `rider at ${rider.getPosition().x}, platform at ${platform.getPosition().x}`);
+    assert.equal(rider.hasFixedRotation(), false);
+    rider.setFixedRotation(true);
+    rider.applyTorque(100);
+    engine.step(1 / 60);
+    assert.equal(rider.hasFixedRotation(), true);
+    assert.equal(rider.getAngularVelocity(), 0);
     platform.delete(); rider.delete(); engine.delete();
 }
 

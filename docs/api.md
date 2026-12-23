@@ -13,7 +13,8 @@ range), `RevoluteJoint` and `PrismaticJoint` ([joints and sleeping](joints-and-s
 [prismatic joints](prismatic-joints.md)), and `MouseJoint`, `WeldJoint` and
 `WheelJoint` ([mouse, weld and wheel joints](joints-mouse-weld-wheel.md)). Bodies
 can be [sensors](sensors.md) and carry opaque user data. Static bodies can be
-[kinematic](kinematic-bodies.md): moved by their velocity.
+[kinematic](kinematic-bodies.md): moved by their velocity. `SetFixedRotation(true)`
+keeps a dynamic body from turning.
 
 The native `ChargedParticle`, `UniformElectromagneticField` and `Vector2d` types
 support [prescribed-field electromagnetic particle motion](electromagnetic-particles.md).

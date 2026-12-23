@@ -31,7 +31,8 @@ void Validate(const RigidBody& body) {
     for (double value : values)
         if (!std::isfinite(value)) throw std::invalid_argument("Prismatic joint requires finite body state");
     if (body.IsStatic() ? body.inverseMass != 0 || body.inverseInertia != 0
-                        : body.inverseMass <= 0 || body.inverseInertia <= 0)
+                        : body.inverseMass <= 0 || body.inverseInertia < 0 ||
+                              (body.inverseInertia == 0 && !body.HasFixedRotation()))
         throw std::invalid_argument("Prismatic joint requires zero static or positive dynamic inverse properties");
 }
 struct Geometry {
@@ -50,7 +51,9 @@ struct Geometry {
         sb = rb.cross(n); ab = rb.cross(e);
         ds = centers.cross(n); dx = centers.cross(e);
         m = double(a.inverseMass)+b.inverseMass; ia=a.inverseInertia; ib=b.inverseInertia;
-        kaa=ia+ib; weight=ia*ib/kaa;
+        // Neither body can turn (fixed rotation): the angle row has nothing to
+        // solve, and any positive divisor leaves its terms at zero.
+        kaa=ia+ib>0 ? ia+ib : 1; weight=ia*ib/kaa;
         kpa=kaa*sb+ia*ds; kax=kaa*ab+ia*dx;
     }
     double speed(const RigidBody& a, const RigidBody& b, bool axial) const {
@@ -109,6 +112,7 @@ void Apply(RigidBody& a, RigidBody& b, const Geometry& g, Impulse j, bool positi
 // The angular impulse L on B (and -L on A) that Apply's reduced update
 // implies: wb' = wb + ib*(rb x P + L).
 double AngularImpulse(const Geometry& g, const Impulse& j) {
+    if (g.ia+g.ib<=0) return 0;
     const double shared=g.ds*j.transverse+g.dx*j.axial, lever=g.sb*j.transverse+g.ab*j.axial;
     if (g.ib>0) return j.angularRhs/g.kaa-(g.ia/g.kaa)*shared-lever;
     return j.angularRhs/g.kaa-shared-lever;
@@ -199,7 +203,7 @@ bool PrismaticJoint::solvePosition(float tolerance, float maxCorrection) {
     const ReducedRhs rhs{p-g.kpa*w/g.kaa,
         -std::clamp(travel,-double(maxCorrection),double(maxCorrection))-g.kax*w/g.kaa,0};
     Apply(*a,*b,g,stop ? SolveAxial(g,rhs,w) : SolveBase(g,rhs,w),true);
-    return std::abs(error)<=tolerance && std::abs(angle)<=0.005 && std::abs(travel)<=tolerance;
+    return std::abs(error)<=tolerance && (std::abs(angle)<=0.005 || g.ia+g.ib<=0) && std::abs(travel)<=tolerance;
 }
 void PrismaticJoint::setMotor(bool enabled, float speed, float maxForce) {
     if (!std::isfinite(speed) || !std::isfinite(maxForce) || maxForce<0)

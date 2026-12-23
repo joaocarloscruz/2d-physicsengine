@@ -1,4 +1,4 @@
-# Kinematic bodies and tiled floors
+# Kinematic bodies, fixed rotation and tiled floors
 
 ## Kinematic bodies
 
@@ -41,6 +41,21 @@ that have CCD on can creep over each other under a sideways load, on a platform 
 a slope. Use the default order for them.
 
 In JavaScript the methods are `body.setKinematic(true)` and `body.isKinematic()`.
+
+## Fixed rotation
+
+`body->SetFixedRotation(true)` keeps a dynamic body from turning, which is what a
+player character usually needs. It is still pushed, slowed by friction and moved by
+joints. Its inverse inertia is zero (`GetInertia()` keeps the shape's value), so
+torques and off-centre hits do not spin it, and `SetAngularVelocity` leaves it at
+zero. The current orientation is kept, and `SetOrientation` still works.
+
+It works with every joint. Between two bodies that cannot turn, a joint's angular
+parts (a weld's angle, a hinge's motor and limits) have nothing to act on and do
+nothing.
+
+In JavaScript the methods are `body.setFixedRotation(true)` and
+`body.hasFixedRotation()`.
 
 ## Tiled floors
 

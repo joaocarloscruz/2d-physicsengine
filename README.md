@@ -27,7 +27,7 @@ These are captures of scenes 3, 5, 9 and 10 of the native [SFML visualizer](visu
 - Contacts: multi-point manifolds, speculative contacts, friction and restitution, and a
   [substepped soft contact solver](docs/contact-solver.md#substepped-soft-contacts). ([manifolds](docs/contact-manifolds.md))
 - [Continuous collision detection](docs/collision-lifecycle-and-ccd.md) for every shape pair, including rotation.
-- [Kinematic bodies](docs/kinematic-bodies.md): moving platforms that carry and push, and floors built from tiles.
+- [Kinematic bodies](docs/kinematic-bodies.md): moving platforms that carry and push, characters that stay upright, and floors built from tiles.
 - [Sensors and user data](docs/sensors.md): overlap events without contact forces, and an opaque value per body.
 - [Collision filtering](docs/collision-filtering.md) with a category and mask per body.
 - Joints: [distance (spring and length range), revolute (motor and limits), prismatic](docs/joints-and-sleeping.md), [mouse, weld and wheel](docs/joints-mouse-weld-wheel.md).

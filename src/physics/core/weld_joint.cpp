@@ -69,8 +69,9 @@ void WeldJoint::solveVelocity() {
     // Mixed or fully soft: angular row, then the point row (Gauss-Seidel, as
     // Box2D v3's weld joint). A soft row needs elapsed time; it is skipped on
     // a zero step.
-    if (!softAngular || h > 0) {
-        const double k = double(a->inverseInertia) + b->inverseInertia;
+    const double k = double(a->inverseInertia) + b->inverseInertia;
+    // k is zero when neither body can turn (fixed rotation).
+    if (k > 0 && (!softAngular || h > 0)) {
         const double dw = double(b->angularVelocity) - a->angularVelocity;
         double lambda;
         if (softAngular) {
@@ -112,10 +113,12 @@ bool WeldJoint::solvePosition(float tolerance, float maxCorrection) {
     if (rigidLinear && rigidAngular) {
         const auto j = SolveWeldMass(*a, *b, f.ra, f.rb, error * -1, turn);
         ApplyPoint(*a, *b, f, j.linear, j.angular, true);
-        return distance <= tolerance && std::abs(angle) <= AngularTolerance;
+        return distance <= tolerance &&
+            (std::abs(angle) <= AngularTolerance || a->inverseInertia + b->inverseInertia == 0);
     }
     if (rigidAngular) {
         const double k = double(a->inverseInertia) + b->inverseInertia;
+        if (k <= 0) return true;
         ApplyGeneral(*a, *b, {}, turn / k, turn / k, true);
         return std::abs(angle) <= AngularTolerance;
     }

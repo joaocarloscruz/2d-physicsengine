@@ -71,6 +71,12 @@ namespace PhysicsEngine {
         // See docs/kinematic-bodies.md.
         bool IsKinematic() const { return kinematic; }
         void SetKinematic(bool enabled);
+        // A dynamic body with fixed rotation never turns: its inverse inertia is
+        // zero, so torques, contacts and joints only move it. Turning it on
+        // stops the current spin and keeps the orientation; SetOrientation
+        // still works. No effect on static or kinematic bodies.
+        bool HasFixedRotation() const { return fixedRotation; }
+        void SetFixedRotation(bool enabled);
         bool IsAwake() const { return !isStatic && awake; }
         void Wake() { if (!isStatic) { awake = true; sleepTime = 0; } }
         bool IsCcdEnabled() const { return ccdEnabled; }
@@ -125,6 +131,7 @@ namespace PhysicsEngine {
         const std::uint64_t id;
         bool isStatic;
         bool kinematic = false;
+        bool fixedRotation = false;
         bool ccdEnabled = false;
         bool sensor = false;
         std::uintptr_t userData = 0;

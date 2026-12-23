@@ -44,7 +44,8 @@ void Validate(const RigidBody &body) {
         if (!std::isfinite(value))
             throw std::invalid_argument("Joint requires finite body state.");
     if (body.IsStatic() ? body.inverseMass != 0 || body.inverseInertia != 0
-                        : body.inverseMass <= 0 || body.inverseInertia <= 0)
+                        : body.inverseMass <= 0 || body.inverseInertia < 0 ||
+                              (body.inverseInertia == 0 && !body.HasFixedRotation()))
         throw std::invalid_argument(
             "Joint requires zero static or positive dynamic inverse properties.");
 }

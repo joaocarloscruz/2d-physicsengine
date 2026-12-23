@@ -209,6 +209,8 @@ EMSCRIPTEN_BINDINGS(physics_engine) {
         .function("isStatic", &RigidBody::IsStatic)
         .function("isKinematic", &RigidBody::IsKinematic)
         .function("setKinematic", &RigidBody::SetKinematic)
+        .function("hasFixedRotation", &RigidBody::HasFixedRotation)
+        .function("setFixedRotation", &RigidBody::SetFixedRotation)
         .function("isAwake", &RigidBody::IsAwake)
         .function("wake", &RigidBody::Wake)
         .function("isCcdEnabled", &RigidBody::IsCcdEnabled)

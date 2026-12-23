@@ -227,6 +227,7 @@ mask rule as collisions. See [spatial queries](spatial-queries.md).
 | --- | --- |
 | Towers taller than about 20 boxes lean or fall over | `solverSubsteps = 8` and `contactHertz = 120` (stiffer soft contacts, about twice the contact cost) |
 | A platform moved with `SetPosition` leaves its riders behind | Make it [kinematic](kinematic-bodies.md) and set its velocity |
+| A character tips over | `SetFixedRotation(true)`, see [fixed rotation](kinematic-bodies.md#fixed-rotation) |
 | Fast bodies (bullets, thrown boxes, spinning blades) pass through walls | `SetCcdEnabled(true)` on those bodies |
 | Bodies jitter or look floaty | Check the scale: moving bodies should be 0.1 m to 10 m across |
 | A body stops accelerating at 200 m/s, or stops spinning up at 30 rad/s | Disable or raise the velocity limits |

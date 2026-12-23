@@ -1006,7 +1006,8 @@ removes all bodies and joints.
 for `engine.addJoint`/`removeJoint`. Jointed bodies do not collide with each
 other unless `joint.setCollideConnected(true)` is called; `getCollideConnected()`
 reads the setting. `body.setKinematic(true)` makes a static body a
-[moving platform](kinematic-bodies.md). CCD and waking use `body.setCcdEnabled`,
+[moving platform](kinematic-bodies.md), and `body.setFixedRotation(true)` keeps
+a dynamic one from turning. CCD and waking use `body.setCcdEnabled`,
 `isCcdEnabled`, `wake` and `isAwake`. Sleeping is configured through the object
 returned by `getSimulationConfig`. Use that complete object when changing fields.
 It holds every native `SimulationConfig` field: besides the timestep, solver,

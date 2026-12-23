@@ -64,7 +64,8 @@ void ValidateBody(const RigidBody &body) {
     ValidateFinite(body.inverseMass);
     ValidateFinite(body.inverseInertia);
     if (body.IsStatic() ? (body.inverseMass != 0 || body.inverseInertia != 0)
-                        : (body.inverseMass <= 0 || body.inverseInertia <= 0))
+                        : (body.inverseMass <= 0 || body.inverseInertia < 0 ||
+                              (body.inverseInertia == 0 && !body.HasFixedRotation())))
         ThrowInvalid("Contact inverse mass/inertia are invalid for the body type");
     const auto &m = body.material;
     ValidateFinite(m.restitution);

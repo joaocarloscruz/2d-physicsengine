@@ -48,7 +48,8 @@ inline void ValidateBody(const RigidBody &body) {
     for (double value : values)
         if (!std::isfinite(value)) throw std::invalid_argument("Joint requires finite body state.");
     if (body.IsStatic() ? body.inverseMass != 0 || body.inverseInertia != 0
-                        : body.inverseMass <= 0 || body.inverseInertia <= 0)
+                        : body.inverseMass <= 0 || body.inverseInertia < 0 ||
+                              (body.inverseInertia == 0 && !body.HasFixedRotation()))
         throw std::invalid_argument(
             "Joint requires zero static or positive dynamic inverse properties.");
 }
@@ -157,7 +158,8 @@ inline WeldImpulse SolveWeldMass(const RigidBody &a, const RigidBody &b, D2 ra, 
                                  double angularRhs) {
     const double m = double(a.inverseMass) + b.inverseMass;
     const double ia = a.inverseInertia, ib = b.inverseInertia, k33 = ia + ib;
-    if (k33 <= 0) throw std::overflow_error("Joint angular mass is singular.");
+    // Neither body can turn (fixed rotation): only the point row is left.
+    if (k33 <= 0) return {SolvePointMass(a, b, ra, rb, rhs), 0};
     const double k13 = -ia * ra.y - ib * rb.y, k23 = ia * ra.x + ib * rb.x;
     const double weight = ia * ib / k33;
     const D2 d = ra - rb;
