@@ -136,6 +136,10 @@ private:
     // contact with this step.
     void sweepLegacyCorrections(const Island& island, const std::vector<Vector2>& fromPositions,
         const std::vector<float>& fromAngles, const std::vector<std::size_t>& statics);
+    // Stops a body without CCD that the solve or the position correction
+    // carried into a static body it was outside of (default order only).
+    void stopAtStatics(const std::vector<Vector2>& fromPositions, const std::vector<float>& fromAngles,
+        const std::vector<Vector2>& freePositions);
     // Marks (nonzero) the contacts between a dynamic and a static body that
     // only exist at a seam: the static body lies behind the face of another
     // static body that the dynamic one also contacts, at a point they share.

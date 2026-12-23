@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- A bounce no longer adds energy. Restitution sets the speed at the contact
+  point, and on an oblique hit with friction that could take more energy than the
+  impact absorbed: about 2% of random hits gained some, up to 3.4 times the energy
+  before the hit. Such a bounce is now cut to break even, in the default step order
+  and in CCD impacts. The legacy order without CCD keeps the old rule.
+- In the default step order, a body squeezed by, or jointed to, a much heavier or
+  faster one no longer passes through static bodies. The solve or the position
+  correction could leave it moving several times its own size in one step. A body
+  whose middle crosses into a static body that way now stops where it first touched
+  it. In 60 random scenes with heavy 150 m/s bullets, 224 bodies without CCD used to
+  leave a sealed box; in 80 such scenes now, one does.
+
 ## 1.1.0
 
 - Kinematic bodies: `RigidBody::SetKinematic(true)` on a static body makes the

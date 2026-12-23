@@ -882,6 +882,54 @@ float StateFloat(double value) {
 }
 }
 
+namespace {
+// Relative velocity of a constraint's points along its normal and tangent.
+struct PointSpeeds { double normal[2]{}, tangent[2]{}; };
+PointSpeeds MeasureSpeeds(const ContactConstraint& c) {
+    PointSpeeds speeds;
+    const RigidBody &a = *c.bodyA, &b = *c.bodyB;
+    for (std::uint8_t i = 0; i < c.pointCount; ++i) {
+        const auto& p = c.points[i];
+        const double x = (double(b.velocity.x) - b.angularVelocity * p.leverB[1])
+            - (double(a.velocity.x) - a.angularVelocity * p.leverA[1]);
+        const double y = (double(b.velocity.y) + b.angularVelocity * p.leverB[0])
+            - (double(a.velocity.y) + a.angularVelocity * p.leverA[0]);
+        speeds.normal[i] = x * c.normal.x + y * c.normal.y;
+        speeds.tangent[i] = x * c.tangent.x + y * c.tangent.y;
+    }
+    return speeds;
+}
+// Work the constraint's impulses did on its bodies while the speeds of its
+// points went from before to after: the kinetic energy they added, in the
+// frame of a static body. Negative when the contact took energy out.
+double ContactWork(const ContactConstraint& c, const PointSpeeds& before, const PointSpeeds& after) {
+    double work = 0;
+    for (std::uint8_t i = 0; i < c.pointCount; ++i)
+        work += 0.5 * (c.points[i].impulse.normal * (before.normal[i] + after.normal[i])
+                       + c.points[i].impulse.tangent * (before.tangent[i] + after.tangent[i]));
+    return work;
+}
+// Fraction of a bounce that gives back exactly `budget`, the energy its
+// contact took out, given the energy half and all of the bounce would add.
+// That energy is a convex quadratic of the fraction, zero at zero.
+double BounceFraction(double budget, double half, double all) {
+    const double square = 2 * all - 4 * half, linear = all - square;
+    const double root = std::sqrt(std::max(linear * linear + 4 * square * budget, 0.0));
+    const double denominator = linear + root;
+    return denominator > 0 ? std::clamp(2 * budget / denominator, 0.0, 1.0) : 0.0;
+}
+// Restitution sets the speed at the contact point. With friction or a long
+// lever that can take more energy than the contact absorbed; round-off alone
+// must not count (an elastic bounce gives back all of it).
+constexpr double BounceTolerance = 1e-3;
+
+struct BodyMotion {
+    Vector2 velocity;
+    float angularVelocity;
+    explicit BodyMotion(const RigidBody& body) : velocity(body.velocity), angularVelocity(body.angularVelocity) {}
+};
+}
+
 void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     std::vector<CollisionManifold>& impacts) {
     const SimulationConfig& config = simulationConfig;
@@ -894,6 +942,14 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     const bool useCcd = deltaTime > 0 && std::any_of(bodies.begin(), bodies.end(),
         [](const RigidBodyPtr& body) { return body->IsCcdEnabled(); });
     if (useCcd) recordCcdStart();
+
+    // Start-of-step poses, for stopAtStatics.
+    std::vector<Vector2> guardPositions(bodies.size()), guardFree(bodies.size());
+    std::vector<float> guardAngles(bodies.size());
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        guardPositions[i] = bodies[i]->position;
+        guardAngles[i] = bodies[i]->orientation;
+    }
 
     // Velocities first. Positions stay at the start of the step until the
     // solve is done, so detection below still sees the start-of-step poses.
@@ -1212,6 +1268,20 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         return substepped[bodyIndex(c.bodyA->IsStatic() ? c.bodyB : c.bodyA)] != 0;
     };
 
+    // Work of each contact that is about to bounce (ContactWork), and the
+    // speeds of its points before the solve that is being measured.
+    std::vector<double> work(constraints.size(), 0);
+    std::vector<PointSpeeds> speeds;
+    const auto bouncing = [&](std::size_t j) { return bounces[j][0] > 0 || bounces[j][1] > 0; };
+    const auto beforeSolve = [&](const ContactConstraint* c) {
+        const auto j = static_cast<std::size_t>(c - constraints.data());
+        if (bouncing(j)) speeds[j] = MeasureSpeeds(*c);
+    };
+    const auto afterSolve = [&](const ContactConstraint* c) {
+        const auto j = static_cast<std::size_t>(c - constraints.data());
+        if (bouncing(j)) work[j] += ContactWork(*c, speeds[j], MeasureSpeeds(*c));
+    };
+
     if (std::find(groupSubstepped.begin(), groupSubstepped.end(), 1) != groupSubstepped.end()) {
         // Restitution of points that already overlap at the start of the
         // step is applied after the substeps, like the speculative bounces.
@@ -1228,6 +1298,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         // no velocity behind. The contacts keep the start-of-step manifold;
         // each row measures its separation at the current poses.
         const double inverseSubstep = 1 / substep;
+        speeds.resize(constraints.size());
         const int iterations = std::max(1, config.solverIterations / substeps);
         std::vector<RigidBody::StepStart> sub(bodies.size());
         for (std::size_t i = 0; i < bodies.size(); ++i) {
@@ -1265,6 +1336,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                 if (!groupSubstepped[g]) continue;
                 const auto& contacts = groups[g].contacts;
                 const auto& joints = groups[g].joints;
+                for (const auto* c : contacts) beforeSolve(c);
                 // The warm-start factor decays the impulses once per step.
                 for (const auto& joint : joints) joint->warmStart(k == 0 ? config.warmStartFactor : 1.0f);
                 for (auto* c : contacts) CollisionResolver::WarmStartSubstep(*c);
@@ -1300,6 +1372,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                 for (auto* c : groups[g].contacts)
                     CollisionResolver::SolveSubstep(*c, inverseSubstep, softness, config.contactPushSpeed,
                                                     false, gapRows);
+                for (const auto* c : groups[g].contacts) afterSolve(c);
             }
         }
     }
@@ -1310,17 +1383,20 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         bodies[kinematic.index]->orientation = kinematic.orientation;
     }
 
+    speeds.resize(constraints.size());
     // Joints and contacts share one velocity solve, so a chain resting on a
     // box or a ragdoll on the ground gets impulses that satisfy both.
     for (std::size_t g = 0; g < groups.size(); ++g) {
         if (groupSubstepped[g]) continue;
         auto& group = groups[g];
+        for (const auto* c : group.contacts) beforeSolve(c);
         for (const auto& joint : group.joints) joint->warmStart(config.warmStartFactor);
         for (auto* c : group.contacts) CollisionResolver::WarmStart(*c);
         for (int iter = 0; iter < config.solverIterations; ++iter) {
             for (const auto& joint : group.joints) joint->solveVelocity();
             for (auto* c : group.contacts) CollisionResolver::SolveVelocity(*c);
         }
+        for (const auto* c : group.contacts) afterSolve(c);
     }
 
     // Position update. A solver velocity change no larger than the step's
@@ -1353,7 +1429,10 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     for (std::size_t j = 0; j < constraints.size(); ++j) {
         if (!solved[j]) continue;
         auto& c = constraints[j];
+        if (!bouncing(j)) continue;
         const bool substepContact = substeppedContact(c);
+        const BodyMotion beforeA(*c.bodyA), beforeB(*c.bodyB);
+        double changes[2]{};
         for (std::uint8_t i = 0; i < c.pointCount; ++i) {
             auto& p = c.points[i];
             // A substepped point counts if any substep carried it.
@@ -1366,6 +1445,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
             const double normalVelocity = (vB.x - vA.x) * c.normal.x + (vB.y - vA.y) * c.normal.y;
             const double total = std::max(p.impulse.normal + p.normalMass * (bounces[j][i] - normalVelocity), 0.0);
             const double change = total - p.impulse.normal;
+            changes[i] = change;
             p.impulse.normal = total;
             if (c.cache) c.cache->contacts[i].impulse.normal = total;
             const DPoint impulse{c.normal.x * change, c.normal.y * change};
@@ -1377,6 +1457,39 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                 body->angularVelocity = static_cast<float>(
                     body->angularVelocity + sign * body->inverseInertia * Cross(r, impulse));
             }
+        }
+        if (changes[0] == 0 && changes[1] == 0) continue;
+        const BodyMotion afterA(*c.bodyA), afterB(*c.bodyB);
+        // Kinetic energy that part of the bounce adds.
+        const auto gain = [&](double part) {
+            double energy = 0;
+            for (const auto& [body, from, to] : {std::tuple<const RigidBody*, const BodyMotion*, const BodyMotion*>{
+                     c.bodyA, &beforeA, &afterA}, {c.bodyB, &beforeB, &afterB}}) {
+                if (body->IsStatic()) continue;
+                const RigidBody* other = body == c.bodyA ? c.bodyB : c.bodyA;
+                // In the frame of a static partner, which may move.
+                const Vector2 frame = other->IsStatic() ? other->velocity : Vector2{};
+                const double dx = double(to->velocity.x) - from->velocity.x, dy = double(to->velocity.y) - from->velocity.y;
+                const double dw = double(to->angularVelocity) - from->angularVelocity;
+                energy += part * body->mass * (dx * (double(from->velocity.x) - frame.x + 0.5 * part * dx)
+                                               + dy * (double(from->velocity.y) - frame.y + 0.5 * part * dy))
+                    + part * body->inertia * dw * (from->angularVelocity + 0.5 * part * dw);
+            }
+            return energy;
+        };
+        const double budget = std::max(-work[j], 0.0), all = gain(1);
+        if (all <= budget * (1 + BounceTolerance)) continue;
+        const double part = BounceFraction(budget, gain(0.5), all);
+        for (const auto& [body, from, to] : {std::tuple<RigidBody*, const BodyMotion*, const BodyMotion*>{
+                 c.bodyA, &beforeA, &afterA}, {c.bodyB, &beforeB, &afterB}}) {
+            if (body->IsStatic()) continue;
+            body->velocity = from->velocity + (to->velocity - from->velocity) * static_cast<float>(part);
+            body->angularVelocity = static_cast<float>(
+                from->angularVelocity + part * (double(to->angularVelocity) - from->angularVelocity));
+        }
+        for (std::uint8_t i = 0; i < c.pointCount; ++i) {
+            c.points[i].impulse.normal -= (1 - part) * changes[i];
+            if (c.cache) c.cache->contacts[i].impulse.normal = c.points[i].impulse.normal;
         }
     }
 
@@ -1466,6 +1579,10 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         }
     }
     if (useCcd) sweepCcdCorrections(deltaTime);
+    // Where each body would be without contacts and joints.
+    for (std::size_t i = 0; i < bodies.size(); ++i)
+        guardFree[i] = guardPositions[i] + start[i].predictedVelocity * deltaTime;
+    if (deltaTime > 0) stopAtStatics(guardPositions, guardAngles, guardFree);
 
     for (std::size_t k = 0; k < islands.size(); ++k) {
         if (!awakeIsland[k] || !config.enableSleeping || deltaTime <= 0) continue;
@@ -2009,8 +2126,49 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
         const float spinBefore[2] = {bodyA->angularVelocity, bodyB->angularVelocity};
         ContactImpulseCache cache;
         auto constraint = CollisionResolver::PrepareConstraint(manifold, cache, simulationConfig, true);
+        const BodyMotion beforeA(*bodyA), beforeB(*bodyB);
+        const PointSpeeds approach = MeasureSpeeds(constraint);
         for (int i=0; i<simulationConfig.solverIterations; ++i)
             CollisionResolver::SolveVelocity(constraint);
+        if (constraint.points[0].velocityBias > 0 || constraint.points[1].velocityBias > 0) {
+            const double full = ContactWork(constraint, approach, MeasureSpeeds(constraint));
+            double absorbed = 0;
+            for (std::uint8_t i = 0; i < constraint.pointCount; ++i)
+                absorbed += std::abs(constraint.points[i].impulse.normal * approach.normal[i]);
+            if (full > BounceTolerance * absorbed) {
+                // The bounce would add energy. Blend it with the impact
+                // without restitution, which never does, to break even.
+                const BodyMotion bounceA(*bodyA), bounceB(*bodyB);
+                const PointSpeeds bounceSpeeds = MeasureSpeeds(constraint);
+                const auto bounce = constraint.points;
+                for (auto& [body, motionBefore] : {std::pair<RigidBody*, const BodyMotion*>{bodyA, &beforeA}, {bodyB, &beforeB}}) {
+                    body->velocity = motionBefore->velocity;
+                    body->angularVelocity = motionBefore->angularVelocity;
+                }
+                ContactImpulseCache plainCache;
+                auto plain = CollisionResolver::PrepareConstraint(manifold, plainCache, simulationConfig, true);
+                for (auto& p : plain.points) p.velocityBias = 0;
+                for (int i=0; i<simulationConfig.solverIterations; ++i)
+                    CollisionResolver::SolveVelocity(plain);
+                const PointSpeeds plainSpeeds = MeasureSpeeds(plain);
+                const double least = ContactWork(plain, approach, plainSpeeds);
+                PointSpeeds halfSpeeds;
+                for (std::uint8_t i = 0; i < plain.pointCount; ++i) {
+                    halfSpeeds.normal[i] = 0.5 * (plainSpeeds.normal[i] + bounceSpeeds.normal[i]);
+                    halfSpeeds.tangent[i] = 0.5 * (plainSpeeds.tangent[i] + bounceSpeeds.tangent[i]);
+                    plain.points[i].impulse.normal = 0.5 * (plain.points[i].impulse.normal + bounce[i].impulse.normal);
+                    plain.points[i].impulse.tangent = 0.5 * (plain.points[i].impulse.tangent + bounce[i].impulse.tangent);
+                }
+                const double half = ContactWork(plain, approach, halfSpeeds);
+                const double part = BounceFraction(std::max(-least, 0.0), half - least, full - least);
+                for (auto& [body, to] : {std::pair<RigidBody*, const BodyMotion*>{bodyA, &bounceA}, {bodyB, &bounceB}}) {
+                    if (body->IsStatic()) continue;
+                    body->velocity = body->velocity + (to->velocity - body->velocity) * static_cast<float>(part);
+                    body->angularVelocity = static_cast<float>(
+                        body->angularVelocity + part * (double(to->angularVelocity) - body->angularVelocity));
+                }
+            }
+        }
         impacts.push_back(manifold);
         if (std::find(impulsed.begin(), impulsed.end(), std::make_pair(hitA, hitB)) == impulsed.end())
             impulsed.emplace_back(hitA, hitB);
@@ -2229,6 +2387,76 @@ void World::sweepLegacyCorrections(const Island& island, const std::vector<Vecto
         body.position = fromPositions[n] + correction * static_cast<float>(earliest);
         if (turn != 0)
             body.orientation = std::remainder(static_cast<float>(fromAngles[n] + turn * earliest), 6.283185307179586f);
+    }
+}
+
+void World::stopAtStatics(const std::vector<Vector2>& fromPositions, const std::vector<float>& fromAngles,
+    const std::vector<Vector2>& freePositions) {
+    // Speculative contacts keep a body out of a static one as long as the
+    // solve converges. A very light body squeezed between a wall and a heavy
+    // or fast one, or jointed to a heavy one, can be left with a velocity or a
+    // position correction of several times its size, straight through the
+    // wall. A body whose middle crossed the surface of a static body goes back
+    // to where it first touched it. Only bodies knocked off their free path
+    // are looked at, so other scenes are unchanged.
+    std::vector<std::pair<const RigidBody*, AABB>> statics;
+    bool collected = false;
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        RigidBody& body = *bodies[i];
+        if (body.IsStatic() || body.IsSensor() || body.IsCcdEnabled()) continue;
+        const Vector2 from = fromPositions[i], motion = body.position - from;
+        const double moved = motion.magnitudeSquared();
+        const double knocked = (body.position - freePositions[i]).magnitudeSquared();
+        if (moved == 0 || knocked == 0) continue;
+        Detail::CcdProxy proxy;
+        if (!Detail::MakeCcdProxy(*body.shape, proxy)) continue;
+        if (moved <= proxy.thickness * proxy.thickness
+            || knocked <= 0.25 * proxy.thickness * proxy.thickness) continue;
+        if (!collected) {
+            for (const auto& other : bodies)
+                if (other->IsStatic() && !other->IsSensor() && !other->MovesKinematically())
+                    statics.emplace_back(other.get(), other->GetAABB());
+            collected = true;
+        }
+        const double turn = body.shape->type == ShapeType::CIRCLE
+            ? 0.0 : std::remainder(double(body.orientation) - fromAngles[i], kTwoPi);
+        // The middle of the outline, as a point. A polygon's outline need not
+        // be centred on the body's origin.
+        Detail::CcdProxy centre;
+        centre.count = 1;
+        for (std::size_t v = 0; v < proxy.count; ++v)
+            centre.own[0] = centre.own[0] + proxy.vertex(v) * (1.0f / static_cast<float>(proxy.count));
+        centre.reach = centre.own[0].magnitude();
+        const double lowX = std::min(from.x, body.position.x) - centre.reach;
+        const double highX = std::max(from.x, body.position.x) + centre.reach;
+        const double lowY = std::min(from.y, body.position.y) - centre.reach;
+        const double highY = std::max(from.y, body.position.y) + centre.reach;
+        const Detail::CcdMotion whole{{from.x, from.y, double(fromAngles[i])}, motion.x, motion.y, turn};
+        const float touchTolerance = std::max(0.25f * simulationConfig.penetrationSlop, 1e-6f);
+        double earliest = 1;
+        bool crossed = false;
+        for (const auto& [other, box] : statics) {
+            if (box.max.x < lowX || box.min.x > highX || box.max.y < lowY || box.min.y > highY) continue;
+            if (!pairCollides({bodies[i], bodies[bodyIndex(other)]})) continue;
+            Detail::CcdProxy wall;
+            if (!Detail::MakeCcdProxy(*other->shape, wall)) continue;
+            const Detail::CcdMotion still{{other->position.x, other->position.y, double(other->orientation)}, 0, 0, 0};
+            // A middle that starts inside is being pushed out, not carried in.
+            if (Detail::ComputeSeparation(centre, whole.pose, wall, still.pose).distance <= 0) continue;
+            if (Detail::TimeOfImpact(centre, whole, wall, still, 1.0, 0.0, 0.25 * touchTolerance).state
+                == Detail::CcdToi::State::Separated) continue;
+            const Detail::CcdSeparation now = Detail::ComputeSeparation(proxy, whole.pose, wall, still.pose);
+            double time = 0;
+            if (now.distance > touchTolerance)
+                time = Detail::TimeOfImpact(proxy, whole, wall, still, 1.0, 0.5 * touchTolerance,
+                                            0.25 * touchTolerance).time;
+            crossed = true;
+            earliest = std::min(earliest, time);
+        }
+        if (!crossed) continue;
+        body.position = from + motion * static_cast<float>(earliest);
+        if (turn != 0)
+            body.orientation = std::remainder(static_cast<float>(fromAngles[i] + turn * earliest), 6.283185307179586f);
     }
 }
 

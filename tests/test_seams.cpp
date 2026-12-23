@@ -97,3 +97,66 @@ TEST_CASE("A body falling onto a seam lands on it", "[seams]") {
         REQUIRE(std::abs(body->position.x - 0.5f) < 0.01f);
     }
 }
+
+TEST_CASE("A light body squeezed by a fast one stays out of the floor", "[seams][mass-ratio]") {
+    // The light body rests on the floor when a much heavier, faster one hits
+    // it. The contact solve does not converge at this mass ratio, and the
+    // speed left over would carry the light body through the floor in a step.
+    for (const float ratio : {20.f, 200.f, 2000.f})
+    for (const float speed : {30.f, 60.f, 120.f})
+    for (const float offset : {0.f, 0.1f, 0.3f}) {
+        CAPTURE(ratio, speed, offset);
+        World world;
+        world.addUniversalForce(std::make_unique<Gravity>(Vector2{0, -9.81f}));
+        world.addBody(std::make_shared<RigidBody>(Polygon::MakeBox(20, 0.5f), Material{}, Vector2{0, -0.25f}, true));
+        auto light = std::make_shared<RigidBody>(Polygon::MakeBox(0.8f, 0.1f), Material{1, 0.3f, 0.5f, 0.4f}, Vector2{0, 0.05f});
+        auto heavy = std::make_shared<RigidBody>(Circle(0.3f), Material{1, 0.3f, 0.5f, 0.4f}, Vector2{offset, 1.2f});
+        world.addBody(light);
+        world.addBody(heavy);
+        heavy->SetMass(light->GetMass() * ratio);
+        heavy->SetVelocity({0, -speed});
+        for (int i = 0; i < 60; ++i) {
+            world.step(dt);
+            REQUIRE(light->position.y > 0);
+            REQUIRE(heavy->position.y > 0);
+        }
+    }
+}
+
+TEST_CASE("A bounce never adds energy", "[restitution]") {
+    // Restitution sets the speed at the contact point. On an oblique hit with
+    // friction, giving that speed back can take more energy than the impact
+    // absorbed; the bounce is then cut to what is available.
+    for (const bool ccd : {false, true})
+    for (const int kind : {0, 1, 2})
+    for (int seed = 0; seed < 200; ++seed) {
+        CAPTURE(ccd, kind, seed);
+        const auto pick = [&](int k, float low, float high) {
+            const double x = std::sin(seed * 12.9898 + k * 78.233) * 43758.5453;
+            return low + (high - low) * static_cast<float>(x - std::floor(x));
+        };
+        World world;
+        const Material material{1, pick(0, 0.3f, 0.9f), pick(1, 0, 1.5f), pick(1, 0, 1.5f)};
+        world.addBody(std::make_shared<RigidBody>(Polygon::MakeBox(200, 1), material, Vector2{0, -1.6f}, true));
+        std::shared_ptr<RigidBody> body;
+        if (kind == 0) body = std::make_shared<RigidBody>(Polygon::MakeBox(1, 0.3f), material, Vector2{0, 0});
+        if (kind == 1) body = std::make_shared<RigidBody>(Circle(0.3f), material, Vector2{0, 0});
+        if (kind == 2) body = std::make_shared<RigidBody>(Capsule(0.4f, 0.15f), material, Vector2{0, 0});
+        body->SetOrientation(pick(2, 0, 6));
+        body->SetAngularVelocity(pick(3, -20, 20));
+        body->SetVelocity({pick(4, -10, 10), -10});
+        body->SetCcdEnabled(ccd);
+        world.addBody(body);
+        const auto energy = [&] {
+            return 0.5 * body->GetMass() * body->velocity.magnitudeSquared()
+                + 0.5 * body->GetInertia() * body->angularVelocity * body->angularVelocity;
+        };
+        const double start = energy();
+        double before = start;
+        for (int i = 0; i < 40; ++i) {
+            world.step(dt);
+            REQUIRE(energy() <= before * 1.01 + 1e-3 * start);
+            before = energy();
+        }
+    }
+}
