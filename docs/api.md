@@ -160,7 +160,7 @@ changes require explicitly waking affected bodies.
 
 ## Versioning
 
-The CMake package version is 1.0.0 and follows semantic versioning for the
+The CMake package version is 1.1.0 and follows semantic versioning for the
 documented source API: minor releases add API, patch releases fix behaviour, and
 only a major release removes or changes documented API. Numerical results may
 change in minor releases when the solver improves; the [changelog](../CHANGELOG.md)

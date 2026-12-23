@@ -39,8 +39,18 @@
         #banner { top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(520px, calc(100% - 32px));
             display: none; border-color: #ff7070; }
         #banner.open { display: block; }
-        @media (max-width: 640px) {
-            #toolbar { top: auto; bottom: 64px; right: 8px; left: 8px; max-width: none; justify-content: flex-start; }
+        #drive { display: none; bottom: 124px; right: 8px; gap: 6px; }
+        #drive.open { display: flex; }
+        #drive button { padding: 10px 18px; touch-action: none; user-select: none; -webkit-user-select: none; }
+        /* Without a mouse there are no key hints to show, and room is short. */
+        @media (hover: none) { #toolbar kbd { display: none; } }
+        @media (max-width: 900px) {
+            /* One scrolling row of scenes, with the controls stacked above it. */
+            #scenes { flex-wrap: nowrap; overflow-x: auto; height: 50px; scrollbar-width: none; }
+            #scenes button { flex: none; }
+            #toolbar { top: auto; bottom: 66px; right: 8px; left: 8px; max-width: none; height: 50px;
+                flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
+            #toolbar button { flex: none; }
             #help { top: 8px; right: 8px; left: 8px; max-width: none; }
             #hud { font-size: 11px; }
         }
@@ -58,14 +68,18 @@
         <button data-spawn="capsule" type="button">+ Capsule <kbd>K</kbd></button>
         <button id="helpButton" type="button" aria-expanded="false" aria-controls="help">Help <kbd>H</kbd></button>
     </div>
+    <div id="drive" class="panel" role="toolbar" aria-label="Drive the car">
+        <button data-drive="-1" type="button" aria-label="Drive left">&larr;</button>
+        <button data-drive="1" type="button" aria-label="Drive right">&rarr;</button>
+    </div>
     <div id="scenes" class="panel" role="toolbar" aria-label="Scenes"></div>
     <div id="help" class="panel" role="region" aria-label="Controls">
         <h2>Controls</h2>
         <ul>
             <li>Drag a body with the left mouse button; drag empty space or use the middle/right button to pan.</li>
-            <li>Mouse wheel zooms at the cursor; arrow keys pan.</li>
+            <li>Mouse wheel zooms at the cursor; arrow keys pan. On a touch screen, pinch with two fingers.</li>
             <li><kbd>1</kbd>-<kbd>9</kbd> and <kbd>0</kbd> pick a scene, <kbd>R</kbd> resets it, <kbd>Space</kbd> pauses, <kbd>N</kbd> single-steps.</li>
-            <li>Car scene (<kbd>9</kbd>): <kbd>&larr;</kbd>/<kbd>&rarr;</kbd> or <kbd>A</kbd>/<kbd>D</kbd> drive; <kbd>Shift</kbd>+arrows pan.</li>
+            <li>Car scene (<kbd>9</kbd>): <kbd>&larr;</kbd>/<kbd>&rarr;</kbd> or <kbd>A</kbd>/<kbd>D</kbd> or the arrow buttons drive; <kbd>Shift</kbd>+arrows pan.</li>
             <li><kbd>C</kbd> <kbd>B</kbd> <kbd>K</kbd> drop a circle, box or capsule at the cursor.</li>
             <li><kbd>Tab</kbd> toggles the HUD (so does <kbd>D</kbd> outside the car scene), <kbd>H</kbd> this panel.</li>
         </ul>

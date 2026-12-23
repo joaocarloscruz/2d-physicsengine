@@ -28,8 +28,7 @@ Native APIs are installed through `PhysicsEngine::Engine` and the
 `physics/physics.h` entry point. Rigid bodies/joints, particles, soft bodies,
 thermal networks, charged particles, gravity, membrane and elastic waves, MAC projection/viscosity,
 complete incompressible flow, scalar transport, ideal-gas flow, electrostatics, lossless/Ohmic Maxwell fields and spatial queries have [JavaScript bindings](webassembly.md).
-The complete incompressible timestep, SPH solvers and rigid-fluid coupling currently
-require the native API.
+The SPH solvers and rigid-fluid coupling currently require the native API.
 Ideal-gas native and browser APIs expose the first-order default and explicit
 second-order method, with owned extended diagnostics and historical observers.
 Binding coverage does not imply all native observers or internal details are exposed.
@@ -52,8 +51,8 @@ pair. Ordinary World behavior is unchanged; production stack regressions remain.
 
 The standard CTest run includes analytical/regression tests and bounded headless
 examples. Hosted CI builds Linux and Windows native consumers, WebAssembly,
-the separate SFML visualizer, and sanitizer configurations. Expected-failing
-fluid cases are reported separately and remain unresolved even when CI is green.
+the separate SFML visualizer, and sanitizer configurations, and drives the web
+playground in a browser.
 See [numerical validation](numerical-validation.md) for detailed commands.
 
 The [coverage roadmap](https://github.com/joaocarloscruz/2d-physicsengine/issues/52)

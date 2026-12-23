@@ -12,6 +12,7 @@
 
     const MIN_ZOOM = 10, MAX_ZOOM = 200, DEFAULT_ZOOM = 40; // pixels per metre
     const MAX_BODIES = 500;
+    const ARENA_WIDTH = 24, FLOOR_DEPTH = 5, PANEL_HEIGHT = 130; // metres, metres, pixels
     const PAN_STEP_PIXELS = 24;
     const COLORS = {
         background: '#1e1e28',
@@ -43,8 +44,10 @@
         camera: {x: 0, y: 0, zoom: DEFAULT_ZOOM},
         showHud: true,
         keys: new Set(),          // lower-case keys currently held, for driving
+        driveButton: 0,           // -1 or 1 while an on-screen drive button is held
         pointer: null,            // last pointer position in CSS pixels, or null
-        mode: null,               // 'drag' | 'pan' while a button is held
+        mode: null,               // 'drag' | 'pan' | 'pinch' while a button or finger is down
+        contacts: new Map(),      // pointerId -> position, for the pointers driving the mode
         fps: 0,
         lastFrame: 0,
         lastHud: 0,
@@ -80,6 +83,13 @@
         c.y += before.y - after.y;
     }
 
+    // The default zoom, or less if the arena would not fit the window: its walls
+    // at the sides, and its floor above the panels at the bottom.
+    function fitZoom() {
+        const {width, height} = viewSize();
+        return Math.max(MIN_ZOOM, Math.min(DEFAULT_ZOOM, width / ARENA_WIDTH, (height / 2 - PANEL_HEIGHT) / FLOOR_DEPTH));
+    }
+
     function resize() {
         const dpr = window.devicePixelRatio || 1;
         canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr));
@@ -94,9 +104,13 @@
         state.scene = next;
         state.sceneIndex = index;
         state.alpha = 1;
-        if (resetCamera) Object.assign(state.camera, {x: 0, y: 0, zoom: DEFAULT_ZOOM});
+        if (resetCamera) Object.assign(state.camera, {x: 0, y: 0, zoom: fitZoom()});
+        state.driveButton = 0;
+        $('drive').classList.toggle('open', sceneDrives());
         for (const button of document.querySelectorAll('#scenes button')) {
-            button.setAttribute('aria-pressed', String(Number(button.dataset.scene) === index));
+            const current = Number(button.dataset.scene) === index;
+            button.setAttribute('aria-pressed', String(current));
+            if (current) button.scrollIntoView({block: 'nearest', inline: 'center'});
         }
         document.title = `${Playground.SCENES[index].name} - 2D Physics Engine Playground`;
     }
@@ -109,7 +123,8 @@
     // Right/D minus Left/A, while the scene has a vehicle to drive.
     function throttle() {
         const keys = state.keys;
-        return (keys.has('arrowright') || keys.has('d') ? 1 : 0) - (keys.has('arrowleft') || keys.has('a') ? 1 : 0);
+        const held = (keys.has('arrowright') || keys.has('d') ? 1 : 0) - (keys.has('arrowleft') || keys.has('a') ? 1 : 0);
+        return Math.max(-1, Math.min(1, held + state.driveButton));
     }
     const sceneDrives = () => Boolean(Playground.SCENES[state.sceneIndex].controls);
 
@@ -162,10 +177,31 @@
 
     canvas.addEventListener('contextmenu', event => event.preventDefault());
 
+    // Midpoint and separation of the two pinching fingers.
+    function pinchGeometry() {
+        const [a, b] = [...state.contacts.values()];
+        return {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.max(Math.hypot(b.x - a.x, b.y - a.y), 1)};
+    }
+
+    function panBy(dx, dy) {
+        state.camera.x -= dx / state.camera.zoom;
+        state.camera.y += dy / state.camera.zoom;
+    }
+
     canvas.addEventListener('pointerdown', event => {
-        if (state.mode || !state.scene) return;
-        canvas.setPointerCapture(event.pointerId);
+        if (!state.scene) return;
         const p = localPoint(event);
+        if (state.mode) {
+            // A second finger turns a drag or pan into a pinch; anything else is ignored.
+            if (event.pointerType !== 'touch' || state.contacts.size !== 1) return;
+            canvas.setPointerCapture(event.pointerId);
+            state.scene.endDrag();
+            state.contacts.set(event.pointerId, p);
+            state.mode = 'pinch';
+            return;
+        }
+        canvas.setPointerCapture(event.pointerId);
+        state.contacts.set(event.pointerId, p);
         state.pointer = p;
         state.mode = 'pan';
         if (event.button === 0) {
@@ -181,18 +217,31 @@
 
     canvas.addEventListener('pointermove', event => {
         const p = localPoint(event);
-        const previous = state.pointer;
+        if (!state.mode) { state.pointer = p; return; }
+        const previous = state.contacts.get(event.pointerId);
+        if (!previous) return;
+        if (state.mode === 'pinch') {
+            const before = pinchGeometry();
+            state.contacts.set(event.pointerId, p);
+            const after = pinchGeometry();
+            panBy(after.x - before.x, after.y - before.y);
+            zoomAt(after.x, after.y, after.distance / before.distance);
+            state.pointer = {x: after.x, y: after.y};
+            return;
+        }
+        state.contacts.set(event.pointerId, p);
         state.pointer = p;
         if (state.mode === 'drag') {
             const world = toWorld(p.x, p.y);
             state.scene.setDragTarget(world.x, world.y);
-        } else if (state.mode === 'pan' && previous) {
-            state.camera.x -= (p.x - previous.x) / state.camera.zoom;
-            state.camera.y += (p.y - previous.y) / state.camera.zoom;
+        } else {
+            panBy(p.x - previous.x, p.y - previous.y);
         }
     });
 
-    function endPointer() {
+    function endPointer(event) {
+        if (!state.contacts.delete(event.pointerId)) return;
+        if (state.contacts.size > 0) { state.mode = 'pan'; return; } // one pinching finger left
         if (state.scene) state.scene.endDrag();
         state.mode = null;
         canvas.classList.remove('dragging');
@@ -238,7 +287,7 @@
         event.preventDefault();
     });
     window.addEventListener('keyup', event => state.keys.delete(event.key.toLowerCase()));
-    window.addEventListener('blur', () => state.keys.clear());
+    window.addEventListener('blur', () => { state.keys.clear(); state.driveButton = 0; });
 
     // Buttons must not keep focus, or Space would press them again.
     document.addEventListener('mousedown', event => {
@@ -251,6 +300,16 @@
     for (const button of document.querySelectorAll('[data-spawn]')) {
         button.addEventListener('click', () => spawnShape(button.dataset.spawn,
             {x: state.camera.x + (Math.random() - 0.5) * 2, y: state.camera.y + 3}));
+    }
+    for (const button of document.querySelectorAll('[data-drive]')) {
+        button.addEventListener('contextmenu', event => event.preventDefault());
+        button.addEventListener('pointerdown', event => {
+            button.setPointerCapture(event.pointerId);
+            state.driveButton = Number(button.dataset.drive);
+        });
+        for (const type of ['pointerup', 'pointercancel']) {
+            button.addEventListener(type, () => { state.driveButton = 0; });
+        }
     }
     $('scenes').addEventListener('click', event => {
         const button = event.target.closest('button[data-scene]');
@@ -451,6 +510,8 @@
             scene: Playground.SCENES[state.sceneIndex].name, bodies: state.scene.bodyCount,
             joints: state.scene.jointCount, paused: state.paused, stepMs: state.scene.stepMilliseconds,
             fps: state.fps, sceneTime: state.scene.sceneTime, camera: {...state.camera},
+            mode: state.mode, dragging: Boolean(state.scene.drag), failed: state.failed,
+            throttle: state.scene.input.throttle, status: state.scene.status ? state.scene.status() : '',
         });
         requestAnimationFrame(frame);
     }

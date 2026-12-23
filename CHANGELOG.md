@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
+
+- The web playground works on touch screens: two fingers pinch to zoom and pan,
+  the car scene has on-screen drive buttons, the arena is scaled to fit small
+  windows, and the toolbar no longer covers the scene buttons. A second finger
+  used to move a dragged body to itself, and lifting it dropped the body; it now
+  lets go of the body and starts a pinch.
+- `browser-test.cjs` drives the playground in Chromium (every scene, layout,
+  mouse, keyboard and touch). CI runs it on the optimized WebAssembly build.
 
 - In the legacy step order, position correction no longer pushes a body into
   a static body it was not touching. Contacts there are detected once, after

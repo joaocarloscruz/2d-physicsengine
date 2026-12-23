@@ -19,7 +19,7 @@ python -m http.server 8000
 ```
 
 Open <http://localhost:8000/playground.html>. The build copies `playground.html`,
-`playground.js`, `scenes.js` and `scenes-test.cjs` next to `physics_engine.js`, and
+`playground.js`, `scenes.js` and the two tests next to `physics_engine.js`, and
 refreshes them whenever the sources change, without relinking the module. If the
 module cannot be loaded the page shows a message instead of a blank canvas.
 
@@ -56,6 +56,19 @@ Two scene tests go further:
   rope never stretches past 4 m and goes slack, the spring changes length, and the
   suspension rig travels inside its stops.
 
+`browser-test.cjs` loads the page itself in Chromium. It needs
+[Playwright](https://playwright.dev) where Node can find it, which the engine does
+not otherwise depend on, and works with any WebAssembly build:
+
+```sh
+node build-wasm/wasm/browser-test.cjs [screenshot-directory]
+```
+
+It loads all ten scenes and checks that each one runs, draws and logs no error,
+that no panel covers another or leaves the window (desktop, tablet, and a phone in
+both orientations), and that the mouse, the keys, a two-finger pinch and the car's
+drive buttons work. Set `PLAYWRIGHT_CHANNEL=chrome` to use an installed Chrome.
+
 ## Controls
 
 | Input | Action |
@@ -63,8 +76,9 @@ Two scene tests go further:
 | Left drag on a body | Drag it with a `MouseJoint` (5 Hz spring, force cap 1000 times the body mass) |
 | Left drag on empty space, middle or right drag | Pan the camera |
 | Mouse wheel | Zoom at the cursor (10 to 200 pixels per metre) |
+| Two fingers | Pinch to zoom, move together to pan; lets go of a dragged body |
 | Arrow keys | Pan (in the car scene Left/Right drive instead; `Shift` + arrows pan) |
-| `Left`/`Right` or `A`/`D` | Car scene: drive left or right with the rear-wheel motor |
+| `Left`/`Right` or `A`/`D` | Car scene: drive left or right with the rear-wheel motor; the on-screen arrow buttons do the same |
 | `1` to `9`, `0` | Load scene 1 to 9, or scene 10 with `0`, and reset the camera |
 | `R` | Rebuild the current scene |
 | `Space`, `N` | Pause or resume; single-step (pauses first) |
@@ -152,9 +166,8 @@ their handle is deleted.
 
 ## Limits
 
-- Rendering, mouse and keyboard handling have only been run against a stubbed DOM
-  in Node, not checked visually in a browser.
-- There is no pinch zoom; on touch screens one finger drags a body or pans.
+- The page is tested in Chromium only, with emulated touch; Firefox, Safari and
+  physical phones are untested.
 - At most 500 bodies exist at once; further spawns are ignored.
 - Dragging works only while the simulation runs; a paused scene does not move.
 - Below about 10 fps the simulation runs slower than real time instead of

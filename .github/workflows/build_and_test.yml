@@ -236,6 +236,15 @@ jobs:
             node build-wasm/wasm/scenes-test.cjs
           fi
 
+      - name: Drive the web playground in Chrome
+        if: matrix.profile == 'optimized'
+        shell: bash
+        env:
+          PLAYWRIGHT_CHANNEL: chrome # preinstalled on the runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright" --no-save playwright@1.56.1
+          NODE_PATH="$RUNNER_TEMP/playwright/node_modules" node build-wasm/wasm/browser-test.cjs
+
   sanitizers:
     name: Address and undefined behavior sanitizers
     runs-on: ubuntu-latest
