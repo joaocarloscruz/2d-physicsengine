@@ -254,7 +254,22 @@ namespace PhysicsEngine {
         position = nextPosition;
         orientation = nextOrientation;
     }
+
+    void RigidBody::AdvanceKinematic(const Vector2& fromPosition, float fromOrientation, double time) {
+        ValidateFinite(fromPosition); ValidateFinite(fromOrientation);
+        ValidateFinite(velocity); ValidateFinite(angularVelocity);
+        const Vector2 nextPosition = CheckedVector(fromPosition.x + velocity.x * time,
+                                                   fromPosition.y + velocity.y * time);
+        orientation = CheckedFloat(std::remainder(fromOrientation + angularVelocity * time, 6.283185307179586));
+        position = nextPosition;
+    }
+
     // ---- Setters ----
+
+    void RigidBody::SetKinematic(bool enabled) {
+        if (enabled && !isStatic) throw std::logic_error("Only a static RigidBody can be kinematic.");
+        kinematic = enabled;
+    }
 
     void RigidBody::SetVelocity(const Vector2& v) {
         ValidateFinite(v);

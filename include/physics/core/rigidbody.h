@@ -63,6 +63,14 @@ namespace PhysicsEngine {
         bool CanCollideWith(const RigidBody& other) const;
 
         bool IsStatic() const;
+        // A kinematic body is a static body (IsStatic() stays true: infinite
+        // mass, no response to forces or contacts) that World::step moves by
+        // its velocity and angular velocity. It pushes and carries dynamic
+        // bodies and keeps those it touches awake while it moves. Only a body
+        // built as static can be kinematic; others throw std::logic_error.
+        // See docs/kinematic-bodies.md.
+        bool IsKinematic() const { return kinematic; }
+        void SetKinematic(bool enabled);
         bool IsAwake() const { return !isStatic && awake; }
         void Wake() { if (!isStatic) { awake = true; sleepTime = 0; } }
         bool IsCcdEnabled() const { return ccdEnabled; }
@@ -107,9 +115,16 @@ namespace PhysicsEngine {
         void IntegratePosition(float deltaTime, const StepStart& start,
                                double contactVx, double contactVy, double contactOmega);
 
+        bool MovesKinematically() const {
+            return kinematic && (velocity.x != 0 || velocity.y != 0 || angularVelocity != 0);
+        }
+        // Pose of a kinematic body `time` after the given one.
+        void AdvanceKinematic(const Vector2& fromPosition, float fromOrientation, double time);
+
         static std::atomic<std::uint64_t> nextId;
         const std::uint64_t id;
         bool isStatic;
+        bool kinematic = false;
         bool ccdEnabled = false;
         bool sensor = false;
         std::uintptr_t userData = 0;

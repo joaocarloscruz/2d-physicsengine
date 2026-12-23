@@ -1005,7 +1005,8 @@ removes all bodies and joints.
 `createRevoluteJoint(a, b, localAnchorA, localAnchorB)` return shared joint handles
 for `engine.addJoint`/`removeJoint`. Jointed bodies do not collide with each
 other unless `joint.setCollideConnected(true)` is called; `getCollideConnected()`
-reads the setting. CCD and waking use `body.setCcdEnabled`,
+reads the setting. `body.setKinematic(true)` makes a static body a
+[moving platform](kinematic-bodies.md). CCD and waking use `body.setCcdEnabled`,
 `isCcdEnabled`, `wake` and `isAwake`. Sleeping is configured through the object
 returned by `getSimulationConfig`. Use that complete object when changing fields.
 It holds every native `SimulationConfig` field: besides the timestep, solver,

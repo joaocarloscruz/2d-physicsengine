@@ -135,6 +135,29 @@ function testCapsules(physics) {
     engine.delete();
 }
 
+function testKinematicBody(physics) {
+    const engine = new physics.Engine();
+    physics.addGravity(engine, {x: 0, y: -9.81});
+    const material = {density: 1, restitution: 0, staticFriction: 0.6, dynamicFriction: 0.4};
+    const slab = physics.Polygon.makeBox(4, 0.5), cube = physics.Polygon.makeBox(1, 1);
+    const platform = physics.createRigidBody(slab, material, {x: 0, y: 0}, true);
+    const rider = physics.createRigidBody(cube, material, {x: 0, y: 0.75}, false);
+    slab.delete(); cube.delete();
+    assert.equal(platform.isKinematic(), false);
+    platform.setKinematic(true);
+    assert.equal(platform.isKinematic(), true);
+    assert.equal(platform.isStatic(), true);
+    engine.addBody(platform); engine.addBody(rider);
+    for (let i = 0; i < 120; ++i) {
+        platform.setVelocity({x: i / 60, y: 0});
+        engine.step(1 / 60);
+    }
+    assert.ok(platform.getPosition().x > 1.9);
+    assert.ok(Math.abs(rider.getPosition().x - platform.getPosition().x) < 0.05,
+        `rider at ${rider.getPosition().x}, platform at ${platform.getPosition().x}`);
+    platform.delete(); rider.delete(); engine.delete();
+}
+
 function testSimulationConfig(physics) {
     const engine = new physics.Engine();
     const defaults = engine.getSimulationConfig();
@@ -1112,6 +1135,7 @@ async function main() {
     require("./incompressible-tests.cjs").smoke(physics);
     testQueries(physics);
     testCapsules(physics);
+    testKinematicBody(physics);
     testSimulationConfig(physics);
     const integerEngine = new physics.Engine();
     const integerConfig = integerEngine.getSimulationConfig();

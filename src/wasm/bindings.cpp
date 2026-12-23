@@ -207,6 +207,8 @@ EMSCRIPTEN_BINDINGS(physics_engine) {
         .function("getCollisionCategoryBits", &RigidBody::GetCollisionCategoryBits)
         .function("getCollisionMaskBits", &RigidBody::GetCollisionMaskBits)
         .function("isStatic", &RigidBody::IsStatic)
+        .function("isKinematic", &RigidBody::IsKinematic)
+        .function("setKinematic", &RigidBody::SetKinematic)
         .function("isAwake", &RigidBody::IsAwake)
         .function("wake", &RigidBody::Wake)
         .function("isCcdEnabled", &RigidBody::IsCcdEnabled)

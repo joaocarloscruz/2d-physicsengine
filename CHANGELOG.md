@@ -2,6 +2,18 @@
 
 ## 1.1.0
 
+- Kinematic bodies: `RigidBody::SetKinematic(true)` on a static body makes the
+  world move it by its velocity. It carries and pushes dynamic bodies, wakes the
+  ones it touches or is jointed to, and is swept by CCD. A box on a platform
+  swinging at 1.5 m/s stays within 2 mm of its place. Bound in WebAssembly as
+  `setKinematic` and `isKinematic`. See
+  [kinematic bodies](docs/kinematic-bodies.md).
+- Bodies no longer catch on the seams of floors built from flush static bodies. A
+  frictionless box sliding at 8 m/s over 1 m tiles slowed to 0.28 m/s and hopped
+  0.56 m; a circle at 20 m/s was thrown 4.8 m up. Both now keep their speed and
+  height. In the legacy order a CCD box could even gain speed, from 2 m/s to
+  11 m/s. Contacts with a static body hidden behind the face of a touching
+  neighbour are dropped, in both step orders and in CCD.
 - The web playground works on touch screens: two fingers pinch to zoom and pan,
   the car scene has on-screen drive buttons, the arena is scaled to fit small
   windows, and the toolbar no longer covers the scene buttons. A second finger
