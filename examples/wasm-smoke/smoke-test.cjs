@@ -1768,7 +1768,8 @@ async function main() {
     }
     require("./handle-lifetime-tests.cjs").smoke(physics);
     require("./collision-event-tests.cjs").smoke(physics);
-    console.log("PASS: configuration, stepping, filtering, lifetimes, owned spatial queries, collision events, capsules, joint motors/limits, exports, particles, electromagnetic motion, soft-body oscillator/loads, thermal conservation/accounting, N-body gravity, membrane waves, periodic scalar transport, periodic MAC projection/diffusion, periodic incompressible flow, periodic TMz Maxwell fields, elastic waves, static electrostatics and ideal-gas Euler");
+    require("./game-tests.cjs").smoke(physics);
+    console.log("PASS: configuration, stepping, filtering, lifetimes, owned spatial queries, collision events, compounds, characters, capsules, joint motors/limits, exports, particles, electromagnetic motion, soft-body oscillator/loads, thermal conservation/accounting, N-body gravity, membrane waves, periodic scalar transport, periodic MAC projection/diffusion, periodic incompressible flow, periodic TMz Maxwell fields, elastic waves, static electrostatics and ideal-gas Euler");
 }
 
 main().catch((error) => {

@@ -234,6 +234,7 @@ if(EMSCRIPTEN)
         src/wasm/query_bindings.cpp
         src/wasm/event_bindings.cpp
         src/wasm/universal_force_bindings.cpp
+        src/wasm/game_bindings.cpp
     )
 
     # The custom library must follow -lembind so its definitions replace the
@@ -268,7 +269,7 @@ if(EMSCRIPTEN)
     # Harness edits must be visible even when the module needs no relink.
     # Explicit outputs also let incremental builds restore a missing asset.
     set(WASM_ASSET_OUTPUTS)
-    foreach(asset IN ITEMS index.html smoke.js smoke-test.cjs boundary-stress.cjs handle-lifetime-tests.cjs collision-event-tests.cjs elastic-wave-tests.cjs electrostatic-tests.cjs maxwell-ohmic-tests.cjs maxwell-mean-tests.cjs euler-gas-tests.cjs euler-second-order-tests.cjs incompressible-tests.cjs)
+    foreach(asset IN ITEMS index.html smoke.js smoke-test.cjs boundary-stress.cjs handle-lifetime-tests.cjs collision-event-tests.cjs game-tests.cjs elastic-wave-tests.cjs electrostatic-tests.cjs maxwell-ohmic-tests.cjs maxwell-mean-tests.cjs euler-gas-tests.cjs euler-second-order-tests.cjs incompressible-tests.cjs)
         set(asset_source "${CMAKE_CURRENT_SOURCE_DIR}/examples/wasm-smoke/${asset}")
         set(asset_output "${WASM_OUTPUT_DIRECTORY}/${asset}")
         add_custom_command(OUTPUT "${asset_output}"

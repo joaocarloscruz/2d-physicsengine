@@ -1,6 +1,8 @@
 #include "collision_events.h"
 #include "checked_indices.h"
+#include <algorithm>
 #include <cstdint>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -18,7 +20,22 @@ struct CollisionEventRecord {
     std::uint8_t contactCount = 0;
     Vector2 point0, point1;
     bool sensor = false;
+    std::uint16_t partA = 0, partB = 0;
+    float approachSpeed = 0.0f, impulse = 0.0f;
 };
+
+CollisionEventRecord Copy(CollisionPhase phase, const CollisionEvent& e) {
+    CollisionEventRecord r;
+    r.phase = phase;
+    r.bodyAId = e.bodyAId; r.bodyBId = e.bodyBId;
+    r.normal = e.normal; r.penetration = e.penetration;
+    r.contactCount = e.contactCount;
+    r.point0 = e.contacts[0].position; r.point1 = e.contacts[1].position;
+    r.sensor = e.sensor;
+    r.partA = e.partA; r.partB = e.partB;
+    r.approachSpeed = e.approachSpeed; r.impulse = e.impulse;
+    return r;
+}
 
 constexpr std::size_t kDefaultCapacity = 1024;
 constexpr std::size_t kMaxCapacity = std::size_t{1} << 20;
@@ -49,15 +66,21 @@ private:
         // A full buffer keeps the oldest events (a consistent prefix of the
         // lifecycle) and counts what it had to drop.
         if (events.size() >= capacity) { ++dropped; return; }
-        CollisionEventRecord r;
-        r.phase = phase;
-        r.bodyAId = e.bodyAId; r.bodyBId = e.bodyBId;
-        r.normal = e.normal; r.penetration = e.penetration;
-        r.contactCount = e.contactCount;
-        r.point0 = e.contacts[0].position; r.point1 = e.contacts[1].position;
-        r.sensor = e.sensor;
-        events.push_back(r);
+        events.push_back(Copy(phase, e));
     }
+};
+
+// Joints that broke, always recorded: they are rare, and each one is needed
+// to stop drawing it.
+class Breaks final : public ICollisionListener {
+public:
+    void onJointBreak(const JointBreakEvent& e) override { events.push_back(e); }
+    std::vector<JointBreakEvent> events;
+};
+struct BreakList {
+    std::vector<JointBreakEvent> events;
+    std::size_t size() const { return events.size(); }
+    const JointBreakEvent& at(double index) const { return events.at(Index(index, events.size())); }
 };
 
 class EventList {
@@ -77,7 +100,11 @@ struct Holder {
     // Declared first so it is destroyed last: nothing the engine does while
     // being destroyed can reach a freed listener.
     Recorder recorder;
+    Breaks breaks;
     Engine engine;
+    // Pairs of body ids, lower first, that ignoreCollision set apart.
+    std::set<std::pair<std::uint64_t, std::uint64_t>> ignored;
+    Holder() { engine.addCollisionListener(&breaks); }
     ~Holder();
 };
 std::unordered_map<const Engine*, Holder*>& Registry() {
@@ -86,12 +113,39 @@ std::unordered_map<const Engine*, Holder*>& Registry() {
 }
 Holder::~Holder() {
     engine.removeCollisionListener(&recorder);
+    engine.removeCollisionListener(&breaks);
     Registry().erase(&engine);
 }
-Recorder& RecorderOf(const Engine& engine) {
+Holder& HolderOf(const Engine& engine) {
     const auto found = Registry().find(&engine);
     if (found == Registry().end()) throw std::logic_error("Engine was not created by the bindings");
-    return found->second->recorder;
+    return *found->second;
+}
+Recorder& RecorderOf(const Engine& engine) { return HolderOf(engine).recorder; }
+
+EventList* Contacts(std::vector<CollisionEvent> contacts) {
+    std::vector<CollisionEventRecord> records;
+    for (const CollisionEvent& e : contacts) records.push_back(Copy(CollisionPhase::Persist, e));
+    return new EventList(std::move(records), 0);
+}
+BreakList* TakeBreaks(Engine& engine) {
+    auto* list = new BreakList{std::move(HolderOf(engine).breaks.events)};
+    HolderOf(engine).breaks.events.clear();
+    return list;
+}
+// The one use of World's contact filter from JS: a set of pairs, so stepping
+// never calls into JS.
+void IgnoreCollision(Engine& engine, const RigidBody& a, const RigidBody& b, bool ignore) {
+    Holder& holder = HolderOf(engine);
+    const std::pair<std::uint64_t, std::uint64_t> pair = std::minmax(a.GetId(), b.GetId());
+    const bool wasEmpty = holder.ignored.empty();
+    if (ignore) holder.ignored.insert(pair);
+    else holder.ignored.erase(pair);
+    if (holder.ignored.empty()) engine.getWorld().setContactFilter({});
+    else if (wasEmpty)
+        engine.getWorld().setContactFilter([&holder](const RigidBody& x, const RigidBody& y) {
+            return !holder.ignored.count(std::minmax(x.GetId(), y.GetId()));
+        });
 }
 
 void Enable(Engine& engine, bool enabled) {
@@ -122,6 +176,10 @@ std::shared_ptr<Engine> CreateEngine() {
 void AddCollisionEventMethods(emscripten::class_<Engine>& engineClass) {
     using namespace emscripten;
     engineClass
+        .function("getContacts", optional_override([](const Engine& e) { return Contacts(e.getWorld().getContacts()); }), allow_raw_pointers())
+        .function("getContacts", optional_override([](const Engine& e, const RigidBody& body) { return Contacts(e.getWorld().getContacts(body)); }), allow_raw_pointers())
+        .function("takeBrokenJoints", &TakeBreaks, allow_raw_pointers())
+        .function("ignoreCollision", &IgnoreCollision)
         .function("enableCollisionEvents", &Enable)
         .function("isCollisionEventsEnabled", optional_override([](const Engine& e) { return RecorderOf(e).enabled; }))
         .function("setCollisionEventCapacity", optional_override([](Engine& e, double n) { RecorderOf(e).SetCapacity(Count(n)); }))
@@ -146,7 +204,14 @@ EMSCRIPTEN_BINDINGS(collision_events) {
         .field("normal", &CollisionEventRecord::normal).field("penetration", &CollisionEventRecord::penetration)
         .field("contactCount", &CollisionEventRecord::contactCount)
         .field("point0", &CollisionEventRecord::point0).field("point1", &CollisionEventRecord::point1)
-        .field("sensor", &CollisionEventRecord::sensor);
+        .field("sensor", &CollisionEventRecord::sensor)
+        .field("partA", &CollisionEventRecord::partA).field("partB", &CollisionEventRecord::partB)
+        .field("approachSpeed", &CollisionEventRecord::approachSpeed).field("impulse", &CollisionEventRecord::impulse);
+    class_<BreakList>("BrokenJointList")
+        .function("size", &BreakList::size)
+        .function("getJoint", optional_override([](const BreakList& l, double i) { return l.at(i).joint; }))
+        .function("getForce", optional_override([](const BreakList& l, double i) { return l.at(i).force; }))
+        .function("getTorque", optional_override([](const BreakList& l, double i) { return l.at(i).torque; }));
     class_<EventList>("CollisionEventList")
         .function("size", &EventList::size).function("getEvent", &EventList::getEvent)
         .function("overflowed", &EventList::overflowed).function("getDroppedCount", &EventList::getDroppedCount);

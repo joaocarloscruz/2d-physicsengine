@@ -11,6 +11,7 @@
 #include "physics/core/weld_joint.h"
 #include "physics/core/wheel_joint.h"
 #include "physics/core/material.h"
+#include "physics/core/spatial_queries.h"
 #include "physics/core/fixed_step_runner.h"
 #include "physics/core/particles/particle_system.h"
 #include "physics/core/rigidbody.h"
@@ -176,6 +177,10 @@ EMSCRIPTEN_BINDINGS(physics_engine) {
         .field("solvedConstraintCount", &SimulationStatistics::solvedConstraintCount)
         .field("ccdIterationLimitReached", &SimulationStatistics::ccdIterationLimitReached);
 
+    value_object<AABB>("AABB")
+        .field("min", &AABB::min)
+        .field("max", &AABB::max);
+
     class_<Shape>("Shape");
 
     class_<Circle, base<Shape>>("Circle")
@@ -198,6 +203,36 @@ EMSCRIPTEN_BINDINGS(physics_engine) {
         .smart_ptr<RigidBodyPtr>("RigidBodyPtr")
         .function("applyForce", &RigidBody::ApplyForce)
         .function("applyTorque", &RigidBody::ApplyTorque)
+        // At an offset from the centre, and at a world point.
+        .function("applyImpulse", &RigidBody::ApplyImpulse)
+        .function("applyForceAt", &RigidBody::ApplyForceAt)
+        .function("applyImpulseAt", &RigidBody::ApplyImpulseAt)
+        .function("applyAngularImpulse", &RigidBody::ApplyAngularImpulse)
+        .function("getWorldPoint", &RigidBody::GetWorldPoint)
+        .function("getLocalPoint", &RigidBody::GetLocalPoint)
+        .function("getWorldVector", &RigidBody::GetWorldVector)
+        .function("getLocalVector", &RigidBody::GetLocalVector)
+        .function("getInterpolatedPosition", &RigidBody::GetInterpolatedPosition)
+        .function("getInterpolatedOrientation", &RigidBody::GetInterpolatedOrientation)
+        .function("getAABB", &RigidBody::GetAABB)
+        .function("getInertia", &RigidBody::GetInertia)
+        .function("setStatic", &RigidBody::SetStatic)
+        .function("sleep", &RigidBody::Sleep)
+        .function("getGravityScale", &RigidBody::GetGravityScale)
+        .function("setGravityScale", &RigidBody::SetGravityScale)
+        .function("getLinearDamping", &RigidBody::GetLinearDamping)
+        .function("setLinearDamping", &RigidBody::SetLinearDamping)
+        .function("getAngularDamping", &RigidBody::GetAngularDamping)
+        .function("setAngularDamping", &RigidBody::SetAngularDamping)
+        .function("getSurfaceSpeed", &RigidBody::GetSurfaceSpeed)
+        .function("setSurfaceSpeed", &RigidBody::SetSurfaceSpeed)
+        .function("isOneWay", &RigidBody::IsOneWay)
+        .function("setOneWay", optional_override([](RigidBody& body, bool enabled) { body.SetOneWay(enabled); }))
+        .function("setOneWay", &RigidBody::SetOneWay)
+        .function("ignoresOneWay", &RigidBody::IgnoresOneWay)
+        .function("setIgnoresOneWay", &RigidBody::SetIgnoresOneWay)
+        .function("getCollisionGroup", &RigidBody::GetCollisionGroup)
+        .function("setCollisionGroup", &RigidBody::SetCollisionGroup)
         .function("getPosition", &RigidBody::GetPosition)
         .function("getOrientation", &RigidBody::GetOrientation)
         .function("getVelocity", &RigidBody::GetVelocity)
@@ -242,7 +277,14 @@ EMSCRIPTEN_BINDINGS(physics_engine) {
         .function("getAnchorA", &IJoint::getAnchorA)
         .function("getAnchorB", &IJoint::getAnchorB)
         .function("setCollideConnected", &IJoint::setCollideConnected)
-        .function("getCollideConnected", &IJoint::getCollideConnected);
+        .function("getCollideConnected", &IJoint::getCollideConnected)
+        .function("getBodyA", &IJoint::getBodyA)
+        .function("getBodyB", &IJoint::getBodyB)
+        .function("getReactionForce", &IJoint::getReactionForce)
+        .function("getReactionTorque", &IJoint::getReactionTorque)
+        .function("setBreakLimits", &IJoint::setBreakLimits)
+        .function("getBreakForce", &IJoint::getBreakForce)
+        .function("getBreakTorque", &IJoint::getBreakTorque);
     class_<PrismaticJoint, base<IJoint>>("PrismaticJoint")
         .smart_ptr<std::shared_ptr<PrismaticJoint>>("PrismaticJointPtr")
         .function("getAxis", &PrismaticJoint::getAxis)
@@ -377,6 +419,10 @@ EMSCRIPTEN_BINDINGS(physics_engine) {
         .function("clearBodies", &Engine::clearBodies)
         .function("addJoint", &Engine::addJoint)
         .function("removeJoint", &Engine::removeJoint)
+        .function("getBodyCount", optional_override([](const Engine& e) { return e.getBodies().size(); }))
+        .function("getBody", optional_override([](const Engine& e, double index) {
+            return e.getBodies()[Wasm::Index(index, e.getBodies().size())];
+        }))
         .function("exportJson", &Engine::exportJson)
         .function("exportCsv", &Engine::exportCsv)
         .function("addParticleSystem", &Engine::addParticleSystem)
