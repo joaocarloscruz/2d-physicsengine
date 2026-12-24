@@ -283,7 +283,7 @@ if(EMSCRIPTEN)
     endforeach()
     # The browser playground and its Node test sit next to the module so one
     # HTTP root serves them and the test can require('./physics_engine.js').
-    foreach(asset IN ITEMS playground.html playground.js scenes.js labs.js renderer.js
+    foreach(asset IN ITEMS playground.html playground.js scenes.js labs.js toys.js game.js game-art.js renderer.js
             instrument-sans.woff2 instrument-sans-OFL.txt
             scenes-test.cjs browser-test.cjs)
         set(asset_source "${CMAKE_CURRENT_SOURCE_DIR}/examples/web-playground/${asset}")

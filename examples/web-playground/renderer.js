@@ -6,6 +6,7 @@
     'use strict';
 
     const {renderPose, anchorPoint} = root.PlaygroundScenes;
+    const Art = root.PlaygroundGameArt;
     const LIGHT = {x: -0.5, y: 0.866};           // toward the light, y up
     const SHADOW = {x: 0.13, y: -0.17};          // offset on the back wall, metres
     const SHADOW_SCALE = 0.2;                    // drawn small, so scaling up blurs it
@@ -48,7 +49,10 @@
 
     function shapePath(ctx, r, grow = 0) {
         ctx.beginPath();
-        if (r.kind === 'circle') ctx.arc(0, 0, r.radius + grow, 0, TAU);
+        if (r.kind === 'compound') {
+            for (const [x, y] of r.outline) ctx.lineTo(x, y);
+            ctx.closePath();
+        } else if (r.kind === 'circle') ctx.arc(0, 0, r.radius + grow, 0, TAU);
         else if (r.kind === 'box') ctx.roundRect(-r.width / 2 - grow, -r.height / 2 - grow, r.width + 2 * grow, r.height + 2 * grow,
             Math.min(0.045, r.width / 5, r.height / 5) + grow);
         else ctx.roundRect(-r.halfLength - r.radius - grow, -r.radius - grow, 2 * (r.halfLength + r.radius + grow), 2 * (r.radius + grow), r.radius + grow);
@@ -66,7 +70,9 @@
         for (const r of scene.bodies) {
             if (r.look) continue;
             const i = index++;
-            if (r.isStatic) r.look = {type: r.ghost ? 'mount' : r.peg ? 'pin' : 'steel'};
+            if (r.art) r.look = {type: r.art};
+            else if (r.kind === 'compound') r.look = {type: 'carved', color: TIMBER[i % TIMBER.length]};
+            else if (r.isStatic) r.look = {type: r.ghost ? 'mount' : r.peg ? 'pin' : 'steel'};
             else if (r.kind === 'circle') r.look = wheels.has(r) ? {type: 'tyre'} : r.radius > 1.1 ? {type: 'drum'}
                 : {type: 'ball', color: LACQUER[i % LACQUER.length], striped: i % 3 !== 0, plain: hung.has(r)};
             else if (r.kind === 'capsule') r.look = {type: 'pill', color: linked.has(r) ? '#97a4a9' : LACQUER[i % LACQUER.length], plain: linked.has(r)};
@@ -84,7 +90,7 @@
         let theme = THEMES.light;
         const grain = makeGrain();
         const shadowLayer = document.createElement('canvas');
-        let ctx, view, alpha, zoom;
+        let ctx, view, alpha, zoom, scene;
 
         const toScreen = p => ({x: view.width / 2 + (p.x - view.x) * zoom, y: view.height / 2 - (p.y - view.y) * zoom});
 
@@ -184,6 +190,28 @@
             ctx.fillStyle = shade(light, Math.hypot(w, h) / 2, 0.24, 0.3);
             ctx.fillRect(-w / 2, -h / 2, w, h);
             bevel(w, h, light, Math.max(0.03, pixel));
+            ctx.restore();
+        }
+
+        // Any outline, cut from one board.
+        function carved(r, light, pixel) {
+            const reach = Math.max(...r.outline.map(([x, y]) => Math.hypot(x, y))), scale = 1 / 110;
+            shapePath(ctx, r);
+            ctx.fillStyle = r.look.color;
+            ctx.fill();
+            ctx.save();
+            ctx.clip();
+            ctx.save();
+            ctx.scale(scale, scale);
+            ctx.fillStyle = ctx.createPattern(grain, 'repeat');
+            ctx.fillRect(-reach / scale, -reach / scale, 2 * reach / scale, 2 * reach / scale);
+            ctx.restore();
+            ctx.fillStyle = shade(light, reach, 0.24, 0.3);
+            ctx.fillRect(-reach, -reach, 2 * reach, 2 * reach);
+            ctx.lineWidth = 0.09;
+            ctx.strokeStyle = 'rgba(48,22,6,.35)';
+            shapePath(ctx, r);
+            ctx.stroke();
             ctx.restore();
         }
 
@@ -365,16 +393,21 @@
         const PAINT = {
             crate: (r, l, p) => wood(r, l, p, true), plank: (r, l, p) => wood(r, l, p, false),
             domino: (r, l, p) => painted(r, l, p, r.look.color), pill: (r, l) => pill(r, l, r.look.color),
-            ball, tyre, drum, steel, mount, pin: (r, l) => sphere(r, l, '#8f9ca1'),
+            ball, tyre, drum, steel, mount, carved, pin: (r, l) => sphere(r, l, '#8f9ca1'),
         };
+        for (const [name, paint] of Object.entries(Art.PAINT)) {
+            PAINT[name] = (r, light, pixel) => paint(ctx, r, light, pixel, scene.sceneTime, theme === THEMES.dark, scene);
+        }
 
         function drawBody(r, highlighted) {
             inFrame(ctx, renderPose(r, alpha), (light, pixel) => {
                 PAINT[r.look.type](r, light, pixel);
-                shapePath(ctx, r);
-                ctx.lineWidth = pixel;
-                ctx.strokeStyle = 'rgba(16,14,20,.45)';
-                ctx.stroke();
+                if (!r.art) {
+                    shapePath(ctx, r);
+                    ctx.lineWidth = pixel;
+                    ctx.strokeStyle = 'rgba(16,14,20,.45)';
+                    ctx.stroke();
+                }
                 if (highlighted) {
                     shapePath(ctx, r, 4 * pixel);
                     ctx.lineWidth = 2.5 * pixel;
@@ -465,7 +498,7 @@
             }
             s.lineWidth = 4;
             for (const j of scene.joints) {
-                if (j.kind === 'revolute' || j.kind === 'weld' || j.kind === 'wheel') continue;
+                if (['revolute', 'weld', 'wheel', 'gear', 'pulley'].includes(j.kind)) continue;
                 const a = toScreen(anchorPoint(j.a, j.localA, alpha)), b = toScreen(anchorPoint(j.b, j.localB, alpha));
                 s.beginPath(); s.moveTo(a.x, a.y); s.lineTo(b.x, b.y); s.stroke();
             }
@@ -524,6 +557,15 @@
                     ctx.setLineDash([3 * size, 3 * size]);
                     line(a, b, 2.8 * size, '#d2ae74');
                     ctx.setLineDash([]);
+                } else if (j.kind === 'pulley') {
+                    const [over, across] = j.over.map(toScreen);
+                    for (const [from, to] of [[a, over], [over, across], [across, b]]) {
+                        const up = from === over && to === across ? 0.35 * zoom : 0;
+                        const p = {x: from.x, y: from.y - up}, q = {x: to.x, y: to.y - up};
+                        line(p, q, 4.5 * size, '#5f4526');
+                        line(p, q, 2.4 * size, '#d2ae74');
+                    }
+                    for (const corner of j.bail || []) line(a, toScreen(anchorPoint(j.a, corner, alpha)), 3 * size, '#7c8a90');
                 } else if (j.kind === 'distance' || j.kind === 'prismatic') {
                     line(a, b, 4.5 * size, '#4d585d');
                     line(a, b, 2 * size, '#c5ced1');
@@ -539,6 +581,7 @@
         function drawPins(scene) {
             const radius = Math.max(2, Math.min(0.09 * zoom, 7));
             for (const j of scene.joints) {
+                if (j.kind === 'gear' || j.kind === 'weld' && j.b.art) continue;
                 const [a, b] = ends(j);
                 for (const [p, record] of j.kind === 'revolute' ? [[a, j.a]] : [[a, j.a], [b, j.b]]) {
                     if (record.look.type === 'tyre') continue;
@@ -635,15 +678,16 @@
 
         // `camera` is {x, y, zoom, width, height} in CSS pixels; `options` may
         // hold plain, guides, ghosts, trails, velocity and selected.
-        function draw(target, camera, scene, blend, options = {}) {
-            ctx = target; view = {...camera, plain: options.plain}; zoom = camera.zoom; alpha = blend;
+        function draw(target, camera, drawn, blend, options = {}) {
+            ctx = target; scene = drawn; view = {...camera, plain: options.plain}; zoom = camera.zoom; alpha = blend;
             assignLooks(scene);
-            drawWall();
-            drawShadows(scene);
+            if (scene.scenery) Art.BACKDROPS[scene.scenery](ctx, view, zoom, theme === THEMES.dark, scene, toScreen);
+            else { drawWall(); drawShadows(scene); }
+            for (const p of scene.props || []) inFrame(ctx, {...p, a: 0}, (light, pixel) => PAINT[p.art](p, light, pixel));
             for (const r of scene.bodies) {
-                if (r.sensor) inFrame(ctx, renderPose(r, alpha), (light, pixel) => zone(r, pixel, scene.goal && scene.goal.inside));
+                if (r.sensor && !r.art) inFrame(ctx, renderPose(r, alpha), (light, pixel) => zone(r, pixel, scene.goal && scene.goal.inside));
             }
-            for (const r of scene.bodies) if (r.isStatic && !r.sensor && !r.edge) drawBody(r, false);
+            for (const r of scene.bodies) if (r.isStatic && (!r.sensor || r.art) && !r.edge && !r.front) drawBody(r, false);
             drawSurround(scene);
             if (options.guides) drawGuides(options.guides);
             if (options.trails) drawTrails(scene);
@@ -651,6 +695,9 @@
             const held = scene.drag && scene.drag.record;
             for (const r of scene.bodies) if (!r.isStatic) drawBody(r, r === held || r === options.selected);
             drawPins(scene);
+            for (const r of scene.bodies) if (r.front) drawBody(r, false);
+            if (scene.water) Art.water(ctx, view, zoom, theme === THEMES.dark, scene, toScreen);
+            Art.effects(ctx, view, zoom, scene, toScreen);
             if (options.ghosts) drawGhosts(options.ghosts);
             if (options.velocity) drawVelocities(scene);
             if (scene.drag) {

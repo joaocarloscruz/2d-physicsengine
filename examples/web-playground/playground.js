@@ -17,7 +17,9 @@
     const ARENA = {width: 21.2, bottom: -5.8, top: 7.4};
     const PAN_STEP_PIXELS = 24;
     const SPEEDS = [[1, '1\u00d7'], [0.5, '\u00bd'], [0.25, '\u00bc'], [0.1, '\u2152']];
-    const FIRST_SCENE = 'Galton board';
+    const FIRST_SCENE = 'Goat Run';
+    const GAME_HEIGHT = 13; // metres shown while the camera follows someone
+    const ACTIONS = {' ': 'jump', arrowup: 'jump', w: 'jump', arrowdown: 'drop', s: 'drop'};
     const TRAIL_POINTS = 120;
     const CHART_SECONDS = 8, CHART_INTERVAL = 1 / 30;
     const CHART_COLORS = {};
@@ -96,11 +98,23 @@
     // Shows the whole arena, as large as it fits.
     function frameArena() {
         const {width, height} = viewSize();
+        state.framed = true;
+        if (state.scene && state.scene.focus) {
+            Object.assign(state.camera, state.scene.focus(), {zoom: Math.max(MIN_ZOOM, Math.min(height / GAME_HEIGHT, width / 11))});
+            return;
+        }
         const zoom = Math.min(FIT_MAX_ZOOM, width / ARENA.width, height / (ARENA.top - ARENA.bottom));
         // Spare height goes mostly above, so that things stand low in the view.
         const spare = Math.max(height / zoom - (ARENA.top - ARENA.bottom), 0);
         Object.assign(state.camera, {x: 0, y: (ARENA.top + ARENA.bottom) / 2 + 0.36 * spare, zoom: Math.max(MIN_ZOOM, zoom)});
-        state.framed = true;
+    }
+
+    // Glides after whoever the scene is about, ahead of the way they run.
+    function followFocus(seconds) {
+        const target = state.scene.focus(), blend = 1 - Math.exp(-5 * seconds), c = state.camera;
+        if (Math.hypot(target.x - c.x, target.y - c.y) > 14) Object.assign(c, target);
+        c.x += blend * (target.x - c.x);
+        c.y += blend * (target.y - c.y);
     }
 
     function resize() {
@@ -123,6 +137,11 @@
         if (resetCamera) frameArena();
         state.driveButton = 0;
         $('drive').classList.toggle('open', sceneDrives());
+        $('drive').classList.toggle('keys', Boolean(next.press)); // a mouse has a keyboard beside it
+        $('jump').hidden = !next.press;
+        $('score').hidden = !next.game;
+        $('energy').hidden = Boolean(next.game);
+        $('won').hidden = true;
         for (const button of document.querySelectorAll('#scenes button')) {
             const current = Number(button.dataset.scene) === index;
             button.setAttribute('aria-pressed', String(current));
@@ -141,7 +160,7 @@
         $('formula').innerHTML = lab ? `<math display="block">${lab.math}</math>` : '';
         $('formula').setAttribute('aria-label', lab ? lab.formula : '');
         $('formula').hidden = !lab;
-        $('note').textContent = lab ? lab.note : definition.description;
+        $('note').textContent = lab ? lab.note : definition.description + (definition.controls ? ` ${definition.controls}.` : '');
         $('results').hidden = !lab;
         const rows = $('results').tBodies[0];
         rows.replaceChildren();
@@ -168,7 +187,7 @@
         const held = (keys.has('arrowright') || keys.has('d') ? 1 : 0) - (keys.has('arrowleft') || keys.has('a') ? 1 : 0);
         return Math.max(-1, Math.min(1, held + state.driveButton));
     }
-    const sceneDrives = () => Boolean(Playground.SCENES[state.sceneIndex].controls);
+    const sceneDrives = () => /^Left/.test(Playground.SCENES[state.sceneIndex].controls || '');
 
     function buildSceneButtons() {
         // The opening scene leads its shelf; the rest keep their key order.
@@ -221,7 +240,8 @@
                 for (let i = 0; i < (Playground.SCENES[index].previewSteps || steps); ++i) scene.stepOnce();
                 const context = picture.getContext('2d');
                 context.scale(dpr, dpr);
-                renderer.draw(context, {x: 0, y: 0.3, zoom: height / 12.4, width, height}, scene, 1,
+                const at = scene.focus ? {x: 5.4, y: 2.6, zoom: height / 8} : {x: 0, y: 0.3, zoom: height / 12.4};
+                renderer.draw(context, {...at, width, height}, scene, 1,
                     {plain: true, guides: scene.lab && scene.lab.guides});
             } finally {
                 scene.dispose();
@@ -328,7 +348,7 @@
                 state.scene.beginDrag(record, world.x, world.y);
                 state.selected = record;
                 state.mode = 'drag';
-            }
+            } else if (state.scene.tap) state.scene.tap(world.x, world.y);
         }
         canvas.classList.add('dragging');
     });
@@ -377,6 +397,13 @@
     window.addEventListener('keydown', event => {
         if (!state.scene || event.ctrlKey || event.metaKey || event.altKey) return;
         const key = event.key.toLowerCase();
+        // A game takes its keys first: Space jumps there, and P pauses anywhere.
+        if (state.scene.press && ACTIONS[key] && !event.shiftKey) {
+            if (!event.repeat && !state.paused) state.scene.press(ACTIONS[key]);
+            state.framed = true;
+            event.preventDefault();
+            return;
+        }
         const scene = sceneForKey(key);
         const pan = PAN_STEP_PIXELS / state.camera.zoom;
         // Tab must keep moving the focus for people who navigate by keyboard.
@@ -386,6 +413,7 @@
         const panHorizontally = event.shiftKey || !sceneDrives();
         if (key === 'a' || key === 'd' || ((key === 'arrowleft' || key === 'arrowright') && !event.shiftKey)) {
             state.keys.add(key);
+            if (state.scene.focus) state.framed = true;
         }
         if (key === 'arrowleft' && panHorizontally) state.camera.x -= pan;
         else if (key === 'arrowright' && panHorizontally) state.camera.x += pan;
@@ -394,7 +422,7 @@
         else if (key === 'arrowdown') state.camera.y -= pan;
         else if (event.repeat) return;
         else if (scene >= 0 && scene < Playground.SCENES.length) loadScene(scene, true);
-        else if (key === ' ') togglePause();
+        else if (key === ' ' || key === 'p') togglePause();
         else if (key === 'n' || key === '.') stepOnce();
         else if (key === 'r') loadScene(state.sceneIndex, false);
         else if (key === 'c') spawnShape('circle');
@@ -410,7 +438,11 @@
         else return;
         event.preventDefault();
     });
-    window.addEventListener('keyup', event => state.keys.delete(event.key.toLowerCase()));
+    window.addEventListener('keyup', event => {
+        const key = event.key.toLowerCase();
+        state.keys.delete(key);
+        if (state.scene && state.scene.release && ACTIONS[key]) state.scene.release(ACTIONS[key]);
+    });
     window.addEventListener('blur', () => { state.keys.clear(); state.driveButton = 0; });
 
     // Buttons must not keep focus, or Space would press them again.
@@ -438,6 +470,14 @@
             button.addEventListener(type, () => { state.driveButton = 0; });
         }
     }
+    $('jump').addEventListener('contextmenu', event => event.preventDefault());
+    $('jump').addEventListener('pointerdown', event => {
+        $('jump').setPointerCapture(event.pointerId);
+        if (!state.paused) state.scene.press('jump');
+        state.framed = true;
+    });
+    for (const type of ['pointerup', 'pointercancel']) $('jump').addEventListener(type, () => state.scene.release('jump'));
+    $('again').addEventListener('click', () => loadScene(state.sceneIndex, true));
     $('scenes').addEventListener('click', event => {
         const button = event.target.closest('button[data-scene]');
         if (button) loadScene(Number(button.dataset.scene), true);
@@ -457,7 +497,7 @@
     function recordTrails() {
         if (state.paused) return;
         for (const r of state.scene.bodies) {
-            if (r.isStatic) continue;
+            if (r.isStatic && !r.front) continue;
             const trail = r.trail || (r.trail = []);
             trail.push(Playground.renderPose(r, state.alpha));
             if (trail.length > TRAIL_POINTS) trail.shift();
@@ -537,10 +577,21 @@
             : state.scene.sceneTime > lab.validUntil ? 'The run is over. Reset to watch it again.' : lab.note;
     }
 
+    const clock = seconds => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(1).padStart(4, '0')}`;
+    function updateScore(game) {
+        $('coins').textContent = `${game.coins} of ${game.total}`;
+        $('clock').textContent = clock(game.time);
+        if (!game.done || !$('won').hidden) return;
+        $('won').querySelector('strong').textContent = `Home in ${clock(game.time)}`;
+        $('won').querySelector('p').textContent = `${game.coins} of ${game.total} coins, ${game.falls === 0 ? 'no falls' : game.falls === 1 ? '1 fall' : `${game.falls} falls`}.`;
+        $('won').hidden = false;
+    }
+
     function updateHud(now) {
         if (now - state.lastHud < 100) return;
         state.lastHud = now;
         const {scene} = state, e = scene.energy();
+        if (scene.game) updateScore(scene.game);
         if (scene.lab) updateLab(scene.lab);
         $('total').textContent = joules(e.kinetic + e.potential + e.spring);
         for (const part of ['kinetic', 'potential', 'spring']) $(part).textContent = joules(e[part]);
@@ -549,12 +600,12 @@
         $('body').hidden = !picked;
         if (picked) {
             const v = picked.body.getVelocity();
-            $('bodyName').textContent = {circle: 'Ball', box: 'Box', capsule: 'Capsule'}[picked.kind];
+            $('bodyName').textContent = picked.name || {circle: 'Ball', box: 'Box', capsule: 'Capsule', compound: 'Cut-out'}[picked.kind];
             $('bodyMass').textContent = `${picked.body.getMass().toFixed(2)} kg`;
             $('bodySpeed').textContent = `${Math.hypot(v.x, v.y).toFixed(2)} m/s`;
             $('bodySpin').textContent = `${picked.body.getAngularVelocity().toFixed(2)} rad/s`;
         }
-        const facts = [`${scene.bodies.filter(r => !r.isStatic).length} moving bodies`, `${scene.jointCount} joints`,
+        const facts = [`${scene.bodies.filter(r => !r.isStatic).length} moving bodies`, `${scene.jointCount} joint${scene.jointCount === 1 ? '' : 's'}`,
             `${scene.stepMilliseconds.toFixed(2)} ms per step`, `${state.fps.toFixed(0)} fps`];
         if (scene.status) facts.unshift(scene.status());
         $('hud').replaceChildren(...facts.map(fact => Object.assign(document.createElement('span'), {textContent: fact})));
@@ -578,6 +629,7 @@
                 state.scene.cull();
                 if (state.selected && !state.scene.bodies.includes(state.selected)) state.selected = null;
                 sampleEnergy();
+                if (state.framed && state.scene.focus) followFocus(Math.min(elapsed, 0.1));
             }
             draw();
             updateHud(now);
@@ -595,7 +647,8 @@
         buildSceneButtons();
         loadScene(Playground.SCENES.findIndex(scene => scene.name === FIRST_SCENE), true);
         drawThumbnails();
-        // Read-only view of the running state, for debugging from the console.
+        // For debugging from the console: the scene, and a summary of the state.
+        window.playgroundScene = () => state.scene;
         window.playgroundDebug = () => ({
             scene: Playground.SCENES[state.sceneIndex].name, bodies: state.scene.bodyCount,
             joints: state.scene.jointCount, paused: state.paused, stepMs: state.scene.stepMilliseconds,

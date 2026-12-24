@@ -71,8 +71,8 @@ async function checkLayout(page, label) {
 async function testDesktop(browser, url, errors) {
     const page = await open(browser, url, {viewport: {width: 1280, height: 720}}, errors);
     assert.equal(await page.evaluate(() => document.fonts.check('16px "Instrument Sans"')), true, 'the typeface loads');
-    for (let index = 0; index < 17; ++index) {
-        // The labs and the Galton board have no key.
+    for (let index = 0; index < 22; ++index) {
+        // Only the first ten have a key.
         if (index < 10) await page.keyboard.press(String((index + 1) % 10));
         else await page.click(`[data-scene="${index}"]`);
         await page.waitForFunction(() => window.playgroundDebug().sceneTime > 0.5);
@@ -144,6 +144,55 @@ async function testDesktop(browser, url, errors) {
     await page.context().close();
 }
 
+// Goat Run with real keys: it opens first, runs, jumps and keeps its own Space.
+async function testGame(browser, url, errors) {
+    const page = await open(browser, url, {viewport: {width: 1280, height: 720}}, errors);
+    const goat = () => page.evaluate(() => {
+        const {goat, coins, done} = window.playgroundScene().game;
+        return {x: goat.x, y: goat.y, grounded: goat.grounded, coins, done};
+    });
+    assert.equal((await debug(page)).scene, 'Goat Run');
+    assert.equal(await page.isVisible('#energy'), false);
+    await page.waitForFunction(() => window.playgroundScene().game.goat.grounded);
+    const start = await goat(), camera = (await debug(page)).camera;
+    await page.keyboard.down('ArrowRight');
+    await page.waitForFunction(x => window.playgroundScene().game.goat.x > x + 2, start.x);
+    await page.keyboard.down('Space');
+    await page.waitForFunction(y => window.playgroundScene().game.goat.y > y + 1.5, start.y);
+    await page.keyboard.up('Space');
+    await page.keyboard.up('ArrowRight');
+    assert.equal((await debug(page)).paused, false, 'Space jumps instead of pausing');
+    assert.ok((await debug(page)).camera.x > camera.x + 1, 'the camera follows');
+    await page.waitForFunction(() => window.playgroundScene().game.goat.grounded);
+    await page.waitForTimeout(400);
+    const rest = await goat();
+    await page.waitForTimeout(200);
+    assert.ok(Math.abs((await goat()).x - rest.x) < 1e-6, 'the goat stands still on the hill');
+    await page.keyboard.press('p');
+    assert.equal((await debug(page)).paused, true, 'P pauses');
+    await page.keyboard.press('p');
+
+    // The end of the level.
+    await page.evaluate(() => window.playgroundScene().game.goat.controller.teleport({x: 122.4, y: 3}));
+    await page.keyboard.down('d');
+    await page.waitForSelector('#won:not([hidden])');
+    await page.keyboard.up('d');
+    assert.match(await page.textContent('#won'), /^Home in \d+:\d\d\.\d/);
+    if (shots) await page.screenshot({path: path.join(shots, 'game-won.png')});
+    await page.click('#again');
+    assert.equal(await page.isVisible('#won'), false);
+    assert.equal((await goat()).done, false, 'Run again starts over');
+
+    // Demolition: a click on empty space is a blast.
+    await page.click('[data-scene="20"]');
+    await page.waitForFunction(() => window.playgroundDebug().sceneTime > 0.3);
+    const joints = (await debug(page)).joints, box = await page.locator('#view').boundingBox();
+    const {camera: c} = await debug(page);
+    await page.mouse.click(box.x + box.width / 2 + (1.9 - c.x) * c.zoom, box.y + box.height / 2 - (-4 - c.y) * c.zoom);
+    await page.waitForFunction(n => window.playgroundDebug().joints < n, joints);
+    await page.context().close();
+}
+
 async function testTouch(browser, url, errors) {
     const page = await open(browser, url,
         {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true, deviceScaleFactor: 1}, errors);
@@ -169,6 +218,16 @@ async function testTouch(browser, url, errors) {
     await page.waitForFunction(() => window.playgroundDebug().throttle === 0);
     await page.tap('[data-scene="0"]');
     assert.equal(await page.isVisible('#drive'), false, 'other scenes have no drive buttons');
+
+    // Goat Run has a jump button as well.
+    await page.tap('[data-scene="21"]');
+    await page.waitForFunction(() => window.playgroundScene().game.goat.grounded);
+    if (shots) await page.screenshot({path: path.join(shots, 'touch-game.png')});
+    const up = await page.locator('#jump').boundingBox();
+    await touch('touchStart', [up.x + up.width / 2, up.y + up.height / 2]);
+    await page.waitForFunction(() => window.playgroundScene().game.goat.y > 1.8);
+    await touch('touchEnd');
+    await page.tap('[data-scene="0"]');
 
     // The readings open below the simulation, which shrinks to make room.
     assert.equal(await page.isVisible('#side'), false);
@@ -235,7 +294,7 @@ async function testTouch(browser, url, errors) {
     const errors = [];
     try {
         const url = `http://127.0.0.1:${server.address().port}/playground.html`;
-        await testDesktop(browser, url, errors);
+        await Promise.all([testDesktop(browser, url, errors), testGame(browser, url, errors)]);
         await testTouch(browser, url, errors);
         assert.deepEqual(errors, [], 'the page logs no errors');
         console.log('Web playground browser test passed');

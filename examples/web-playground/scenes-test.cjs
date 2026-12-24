@@ -19,14 +19,15 @@ function trackHandles(physics) {
     const created = [];
     const track = handle => { created.push(handle); return handle; };
     const facade = Object.create(physics);
-    for (const name of ['Engine', 'Circle', 'Capsule']) {
+    for (const name of ['Engine', 'Circle', 'Capsule', 'PointList']) {
         const Native = physics[name];
         facade[name] = function (...args) { return track(new Native(...args)); };
     }
     facade.Polygon = {makeBox: (w, h) => track(physics.Polygon.makeBox(w, h))};
     for (const name of ['createRigidBody', 'createRevoluteJoint', 'createDistanceJoint',
         'createPrismaticJoint', 'createWeldJoint', 'createWheelJoint', 'createMouseJoint',
-        'queryPoint', 'queryCircle']) {
+        'queryPoint', 'queryCircle', 'createConcave', 'createTerrain', 'createCharacter', 'createGearJoint',
+        'createPulleyJoint', 'addPointGravity', 'addBuoyancy', 'explode']) {
         facade[name] = (...args) => track(physics[name](...args));
     }
     facade.addGravity = (...args) => physics.addGravity(...args);
@@ -75,6 +76,8 @@ function runScene(physics, index, extents) {
         }
         // Walls are 2 m thick with inner faces at x = +-10 and the floor top at y = -5;
         // a dynamic centre outside this box means a body tunnelled out or escaped.
+        // Scenes marked open have no walls.
+        if (definition.open) return {bodies: scene.bodyCount, joints: scene.jointCount};
         const {minX: left, maxX: right, floorTop} = Playground.ARENA;
         assert.ok(minX >= left && maxX <= right, `${definition.name} left the arena in x [${minX}, ${maxX}]`);
         assert.ok(minY >= floorTop - 0.1, `${definition.name} sank below the floor: ${minY}`);
@@ -396,12 +399,112 @@ function runGallery(physics, report) {
     }
 }
 
+// Water, planets, gears and breakable joints do what their scenes say.
+function runToys(physics, report) {
+    const run = (name, seconds, check) => {
+        const scene = Playground.createScene(physics, sceneIndexByName(name));
+        try {
+            for (let i = 0; i < seconds / scene.fixedTimeStep; ++i) scene.stepOnce();
+            check(scene);
+            assertFinitePoses(scene, name);
+        } finally { scene.dispose(); }
+    };
+    run('Harbour', 15, scene => {
+        const named = name => scene.bodies.find(r => r.name === name), level = scene.water.at(scene.sceneTime);
+        assert.ok(Math.abs(named('Boat').a) < 0.25, 'the boat is upright');
+        assert.ok(Math.abs(named('Buoy').a) < 0.3, 'the buoy righted itself');
+        const boat = named('Boat');
+        const cargo = scene.bodies.filter(r => r.kind === 'box' && r.width === 0.75 && Math.abs(r.x - boat.x) < 2.3 && r.y > boat.y);
+        assert.equal(cargo.length, 4, 'the cargo stayed aboard');
+        const stone = scene.bodies.find(r => r.kind === 'circle' && r.radius === 0.4);
+        assert.ok(stone.y < -4.5, 'stone sinks');
+        assert.ok(boat.y > level - 0.6 && boat.y < level + 0.6, 'the boat floats');
+        report.push(`Harbour: boat at ${boat.a.toFixed(3)} rad, buoy at ${named('Buoy').a.toFixed(3)} rad`);
+    });
+    run('Small worlds', 20, scene => {
+        let worst = 0;
+        const moons = scene.bodies.filter(r => r.art === 'moon');
+        scene.wells.flatMap(w => w.moons.map(([distance]) => [w, distance])).forEach(([w, distance], i) => {
+            worst = Math.max(worst, Math.abs(Math.hypot(moons[i].x - w.x, moons[i].y - w.y) - distance) / distance);
+        });
+        assert.ok(worst < 0.01, `an orbit changed by ${worst}`);
+        report.push(`Small worlds: orbits within ${(100 * worst).toFixed(2)}% after 20 s`);
+    });
+    run('Gears and pulleys', 12, scene => {
+        const spin = scene.bodies.filter(r => r.art === 'gear').map(r => r.body.getAngularVelocity());
+        [3, -1.5, 2.25].forEach((expected, i) => assert.ok(Math.abs(spin[i] - expected) < 0.05, `gear ${i} turns at ${spin[i]}`));
+        const bucket = scene.bodies.find(r => r.name === 'Bucket');
+        assert.ok(bucket.y < -2, 'the full bucket came down');
+    });
+    run('Demolition', 4, scene => {
+        assert.equal(scene.joints.length, scene.glued, 'the towers stand by themselves');
+        scene.tap(1.5, -4);
+        for (let i = 0; i < 180; ++i) scene.stepOnce();
+        assert.ok(scene.joints.length < scene.glued, 'the blast broke joints');
+        report.push(`Demolition: ${scene.glued - scene.joints.length} of ${scene.glued} joints broken`);
+    });
+}
+
+// Plays Goat Run with only the buttons a player has: hold a direction, jump.
+function goatPilot(scene) {
+    const {game} = scene;
+    let cooldown = 0;
+    return () => {
+        const {goat, lift, beetles} = game, {x} = goat, grounded = goat.controller.isGrounded(), gap = lift.x - x;
+        let go = 1, jump = false;
+        if (x > 24.6 && x < 26.4 && grounded) { // wait at the edge for the lift to come back
+            const near = lift.x < 28.6 && lift.body.getVelocity().x < 0;
+            go = near || x < 25.2 ? 1 : 0;
+            jump = near && x > 25.5;
+        } else if (grounded && x > 26.4 && Math.abs(gap) < 1.7) { // ride it across
+            const across = lift.x > 32.4;
+            go = across ? 1 : Math.abs(gap) > 0.3 ? Math.sign(gap) : 0;
+            jump = across && gap < -0.7;
+        } else if (!grounded && x >= 26 && x < 34 && lift.x < 31) go = Math.sign(gap);
+        else if (grounded && goat.controller.getWall() === 1) jump = true;
+        if (grounded && beetles.some(b => !b.beaten && b.x > x && b.x - x < 2.2)) jump = true;
+        if (game.swimming && x > 62) jump = true;
+        if (game.fuse !== null && game.fuse !== true && x > 112.5) go = -1; // stand back
+        scene.input.throttle = go;
+        if (jump && cooldown === 0) { scene.press('jump'); cooldown = 20; } else if (cooldown > 0) --cooldown;
+    };
+}
+
+function runGame(physics, report) {
+    const scene = Playground.createScene(physics, sceneIndexByName('Goat Run'));
+    try {
+        const {game} = scene, pilot = goatPilot(scene);
+        let swam = false, top = 0;
+        while (!game.done && scene.sceneTime < 60) {
+            pilot();
+            scene.stepOnce();
+            swam = swam || game.swimming;
+            top = Math.max(top, game.goat.y);
+        }
+        assert.ok(game.done, `the goat got to x = ${game.goat.x} after ${game.falls} falls`);
+        assert.equal(game.checkpoint, 4);
+        assert.ok(swam && top > 7, 'through the water and up the springboard');
+        assert.ok(game.coins > 0 && game.coins < game.total);
+        assert.equal(game.fuse, true, 'the wall was blown up');
+        report.push(`Goat Run: finished in ${game.time.toFixed(1)} s with ${game.coins} coins and ${game.falls} falls`);
+
+        // A fall goes back to the last checkpoint.
+        const falls = game.falls;
+        game.goat.controller.teleport({x: 30, y: -5});
+        stepUntil(scene, 60, () => game.falls > falls);
+        scene.stepOnce();
+        assert.ok(Math.abs(game.goat.x - 109.5) < 1);
+    } finally {
+        scene.dispose();
+    }
+}
+
 (async () => {
     const physics = await createModule();
     assert.equal(typeof physics.boundaryTestStats, 'function', 'configure PHYSICS_WASM_BOUNDARY_TEST_PROBES=ON');
     assert.equal(typeof physics.count_emval_handles, 'function', 'probe builds must export the emval counter');
     assert.equal(typeof physics.addGravity, 'function', 'module is older than the addGravity binding');
-    assert.equal(Playground.SCENES.filter(scene => !scene.lab).length, 11);
+    assert.equal(Playground.SCENES.filter(scene => !scene.lab).length, 16);
     assert.equal(Playground.SCENES.filter(scene => scene.lab).length, 6);
 
     const {facade, created} = trackHandles(physics);
@@ -419,6 +522,8 @@ function runGallery(physics, report) {
         runGallery(facade, behaviour);
         runLabs(facade, behaviour);
         runGalton(facade, behaviour);
+        runToys(facade, behaviour);
+        runGame(facade, behaviour);
         // Body and joint counts are the same every time a scene is rebuilt.
         const serialized = JSON.stringify(counts);
         if (firstCounts === null) firstCounts = serialized;

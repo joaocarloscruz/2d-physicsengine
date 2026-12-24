@@ -60,6 +60,14 @@
         #drive button { width: 60px; height: 52px; border-radius: 12px; background: var(--card); box-shadow: var(--lift); display: grid; place-items: center;
             touch-action: none; user-select: none; -webkit-user-select: none; }
         #drive button:active { background: var(--accent); color: var(--on-accent); }
+        #jump { margin-left: 12px; }
+        @media (hover: hover) and (pointer: fine) { #drive.keys { display: none; } }
+        #score { position: absolute; left: 14px; top: 14px; display: flex; gap: 16px; padding: 8px 14px; background: var(--card); border-radius: 11px; box-shadow: var(--lift); font-size: 17px; font-weight: 600; pointer-events: none; }
+        #coins::before { content: ""; display: inline-block; width: 14px; height: 14px; border-radius: 50%; margin: 0 7px -1px 0; background: radial-gradient(circle at 35% 30%, #fff1b0, #f6c23c 55%, #c98412); }
+        #won { position: absolute; left: 50%; top: 24%; transform: translate(-50%, -50%); width: min(340px, calc(100% - 28px)); padding: 20px 22px; text-align: center; background: var(--card); border-radius: 14px; box-shadow: 0 12px 48px rgb(0 0 0 / .35); }
+        #won strong { font-size: 24px; font-weight: 650; letter-spacing: -.02em; }
+        #won p { color: var(--soft); margin: 4px 0 14px; }
+        #won button { height: 40px; padding: 0 18px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
         #help, #banner { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(540px, calc(100% - 28px));
             max-height: calc(100% - 28px); overflow-y: auto; display: none; padding: 20px 22px; background: var(--card); border-radius: 14px;
             box-shadow: 0 12px 48px rgb(0 0 0 / .35); z-index: 2; }
@@ -143,7 +151,10 @@
         <div id="drive" role="toolbar" aria-label="Drive the car">
             <button data-drive="-1" type="button" aria-label="Drive left"><svg width="24" height="24" fill="currentColor"><path d="M18 3v18L4 12z"/></svg></button>
             <button data-drive="1" type="button" aria-label="Drive right"><svg width="24" height="24" fill="currentColor"><path d="M6 3v18l14-9z"/></svg></button>
+            <button id="jump" type="button" aria-label="Jump"><svg width="24" height="24" fill="currentColor"><path d="M3 15l9-11 9 11h-6v6H9v-6z"/></svg></button>
         </div>
+        <div id="score" hidden><span id="coins"></span><span id="clock"></span></div>
+        <div id="won" role="status" hidden><strong></strong><p></p><button id="again" type="button">Run again</button></div>
         <div id="help" role="region" aria-label="Controls">
             <h2>Controls</h2>
             <dl>
@@ -153,7 +164,8 @@
                 <dt>Space, N, R</dt><dd>Pause, one step, reset.</dd>
                 <dt>C, B, K</dt><dd>Drop a ball, crate or capsule at the pointer.</dd>
                 <dt>S, V, T</dt><dd>Change speed, show velocities, show trails.</dd>
-                <dt>Left, Right</dt><dd>Drive the car. A and D work too. With Shift, or in other scenes, the arrows move the view.</dd>
+                <dt>Left, Right</dt><dd>Run in Goat Run, drive the car. A and D work too. With Shift, or in other scenes, the arrows move the view.</dd>
+                <dt>Space, Up, W</dt><dd>Jump in Goat Run; hold for a higher jump. Down or S drops through a deck, and P pauses.</dd>
                 <dt>Tab, H</dt><dd>Hide the readings, show this help.</dd>
             </dl>
         </div>
@@ -199,6 +211,9 @@
     <noscript>This playground needs JavaScript.</noscript>
     <script src="physics_engine.js" onerror="window.playgroundLoadFailed = true"></script>
     <script src="labs.js"></script>
+    <script src="toys.js"></script>
+    <script src="game.js"></script>
+    <script src="game-art.js"></script>
     <script src="scenes.js"></script>
     <script src="renderer.js"></script>
     <script src="playground.js"></script>

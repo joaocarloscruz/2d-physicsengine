@@ -181,10 +181,10 @@ function testJoints(physics) {
     const axle = g.joint(physics.createRevoluteJoint(post, small, {x: -3, y: -10}, zero));
     g.joint(physics.createRevoluteJoint(post, large, {x: 3, y: -10}, zero));
     axle.setMotor(true, 4, 100);
-    const gear = g.joint(physics.createGearJoint(small, large, -2));
+    const gear = g.joint(physics.createGearJoint(small, large, 2));
     g.run(2);
     near(small.getAngularVelocity(), 4, 0.05, 'driving gear');
-    near(Math.abs(large.getAngularVelocity()), 2, 0.05, 'driven gear');
+    near(large.getAngularVelocity(), -2, 0.05, 'driven gear');
     near(gear.getError(), 0, 0.01, 'gear error');
     g.free();
 

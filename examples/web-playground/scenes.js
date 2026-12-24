@@ -3,12 +3,13 @@
 // This file has no DOM dependency: the page loads it with a <script> tag
 // (global `PlaygroundScenes`) and scenes-test.cjs loads it with require().
 // The first ten scenes mirror visualization/scenes.cpp; labs.js adds the
-// experiments that are compared with a closed-form answer. Every Embind handle a
+// experiments that are compared with a closed-form answer, toys.js water,
+// planets, gears and explosions, and game.js a platform game. Every Embind handle a
 // scene creates is kept in the Scene and released by Scene.dispose().
 (function (root, factory) {
-    if (typeof module === 'object' && module.exports) module.exports = factory(require('./labs.js'));
-    else root.PlaygroundScenes = factory(root.PlaygroundLabs);
-})(typeof self !== 'undefined' ? self : this, function (Labs) {
+    if (typeof module === 'object' && module.exports) module.exports = factory(require('./labs.js'), require('./toys.js'), require('./game.js'));
+    else root.PlaygroundScenes = factory(root.PlaygroundLabs, root.PlaygroundToys, root.PlaygroundGame);
+})(typeof self !== 'undefined' ? self : this, function (Labs, Toys, Game) {
     'use strict';
 
     const FLOOR_TOP = -5;
@@ -47,12 +48,15 @@
             this.joints = [];            // joint records
             this.byId = new Map();       // BigInt body id -> record
             this.controllers = [];       // (scene, sceneTime) called before every step
-            this.input = {throttle: 0};  // vehicle throttle in [-1, 1], set by the page
+            this.input = {throttle: 0};  // left/right in [-1, 1], set by the page
             this.status = null;          // optional () => string with extra status lines
             this.goal = null;            // car scene: {record, inside, entries, exits}
             this.lab = null;             // lab scenes: the prediction, see labs.js
             this.disturbed = false;      // the user touched a lab, so its prediction is off
             this.afterStep = [];         // called with sceneTime after every step
+            this.owned = [];             // other handles to delete with the scene: forces, characters
+            this.blasts = [];            // recent explosions, for drawing
+            this.glued = 0;              // breakable joints made
             this.eventHandlers = [];     // called with each collision event after a step
             this.sceneTime = 0;
             this.stepMilliseconds = 0;   // smoothed wall-clock cost of one fixed step
@@ -64,7 +68,8 @@
             this.engine.setSimulationConfig(config);
             this.fixedTimeStep = config.fixedTimeStep;
             this.maxSubsteps = config.maxSubstepsPerAdvance;
-            physics.addGravity(this.engine, {x: 0, y: GRAVITY});
+            this.gravity = definition.gravity ?? GRAVITY;
+            physics.addGravity(this.engine, {x: 0, y: this.gravity});
             definition.build(this);
             this.capturePrevious();
             this.readPoses();
@@ -74,7 +79,7 @@
 
         addShapeBody(shapeHandle, descriptor, mat, position, options) {
             const {isStatic = false, angle = 0, category = null, mask = null, spawned = false,
-                sensor = false} = options;
+                sensor = false, kinematic = false, art = null, name = null} = options;
             let body;
             try {
                 body = this.physics.createRigidBody(shapeHandle, mat, position, isStatic);
@@ -86,21 +91,55 @@
                 if (category !== null) body.setCollisionCategoryBits(category);
                 if (mask !== null) body.setCollisionMaskBits(mask);
                 if (sensor) { body.setSensor(true); body.setUserData(GOAL_TAG); }
+                if (kinematic) body.setKinematic(true);
                 this.engine.addBody(body);
             } catch (error) {
                 body.delete();
                 throw error;
             }
-            const record = {
-                body, id: body.getId(), isStatic, spawned,
+            return this.adopt(body, {
+                spawned, kinematic, art, name,
                 ghost: mask === 0, // collides with nothing: a pivot or rail anchor
                 sensor,            // overlap zone: drawn translucent, never solid
-                x: position.x, y: position.y, a: angle, px: position.x, py: position.y, pa: angle,
                 ...descriptor,
-            };
+            });
+        }
+
+        // Lists a body that is already in the engine. The scene owns the handle.
+        adopt(body, descriptor) {
+            const {x, y} = body.getPosition(), a = body.getOrientation(), isStatic = body.isStatic();
+            const record = {body, id: body.getId(), isStatic, x, y, a, px: x, py: y, pa: a, ...descriptor};
             this.bodies.push(record);
             this.byId.set(record.id, record);
             return record;
+        }
+
+        // Keeps any other handle until the scene goes.
+        own(handle) { this.owned.push(handle); return handle; }
+
+        // Runs `use` with a native copy of [[x, y], ...].
+        withPoints(points, use) {
+            const list = new this.physics.PointList();
+            try {
+                for (const [x, y] of points) list.add({x, y});
+                return use(list);
+            } finally {
+                list.delete();
+            }
+        }
+
+        // Any simple outline, concave ones too, placed as it is drawn.
+        solid(outline, position, options = {}) {
+            const shape = this.withPoints(outline, list => this.physics.createConcave(list, true));
+            const offset = shape.getOffset(), c = Math.cos(options.angle || 0), s = Math.sin(options.angle || 0);
+            return this.addShapeBody(shape, {kind: 'compound', outline: outline.map(([x, y]) => [x - offset.x, y - offset.y])},
+                options.material || STONE, {x: position.x + c * offset.x - s * offset.y, y: position.y + s * offset.x + c * offset.y}, options);
+        }
+
+        // Fixed ground under a line of world points, left to right.
+        terrain(line, thickness, options = {}) {
+            const shape = this.withPoints(line, list => this.physics.createTerrain(list, thickness, false));
+            return this.addShapeBody(shape, {kind: 'compound', outline: line, line}, options.material || GROUND, ZERO, {...options, isStatic: true});
         }
 
         box(width, height, position, options = {}) {
@@ -170,6 +209,21 @@
             return joint;
         }
 
+        // A weld that breaks when it has to carry more than `limit` newtons.
+        glue(a, b, localAnchorA, localAnchorB, limit) {
+            const joint = this.weld(a, b, localAnchorA, localAnchorB);
+            joint.setBreakLimits(limit, Infinity);
+            ++this.glued;
+            return joint;
+        }
+
+        // A rigid rod from a point off the centre of a wheel to a body.
+        crank(wheel, body, length, pin) {
+            const joint = this.physics.createDistanceJoint(wheel.body, body.body, length, pin, ZERO);
+            this.addJointRecord('distance', joint, wheel, body, pin, ZERO);
+            return joint;
+        }
+
         prismatic(a, b, localAxisA) {
             const joint = this.physics.createPrismaticJoint(a.body, b.body, localAxisA, ZERO, ZERO);
             this.addJointRecord('prismatic', joint, a, b, ZERO, ZERO);
@@ -193,6 +247,7 @@
 
         finishStep() {
             this.pumpEvents();
+            if (this.glued > 0) this.dropBrokenJoints();
             for (const observe of this.afterStep) observe(this.sceneTime);
         }
 
@@ -254,8 +309,8 @@
             for (const r of this.bodies) {
                 if (r.isStatic) continue;
                 const v = r.body.getVelocity(), w = r.body.getAngularVelocity(), m = r.body.getMass();
-                kinetic += 0.5 * m * (v.x * v.x + v.y * v.y + gyration(r) * w * w);
-                potential -= m * GRAVITY * (r.body.getPosition().y - FLOOR_TOP);
+                kinetic += 0.5 * (m * (v.x * v.x + v.y * v.y) + r.body.getInertia() * w * w);
+                potential += m * (this.potential ? this.potential(r) : -this.gravity * (r.body.getPosition().y - FLOOR_TOP));
             }
             for (const j of this.joints) {
                 if (j.kind !== 'spring') continue;
@@ -273,14 +328,14 @@
         // is remembered here; render poses blend it with the current pose.
         capturePrevious() {
             for (const r of this.bodies) {
-                if (r.isStatic) continue;
+                if (r.isStatic && !r.kinematic && !r.controller) continue;
                 r.px = r.x; r.py = r.y; r.pa = r.a;
             }
         }
 
         readPoses() {
             for (const r of this.bodies) {
-                if (r.isStatic) continue;
+                if (r.isStatic && !r.kinematic && !r.controller) continue;
                 const p = r.body.getPosition();
                 r.x = p.x; r.y = p.y; r.a = r.body.getOrientation();
             }
@@ -321,6 +376,28 @@
             } finally {
                 list.delete();
             }
+        }
+
+        // Joints that passed their limit in the last step: the engine has let
+        // go of them, so the scene does too.
+        dropBrokenJoints() {
+            const broken = this.engine.takeBrokenJoints();
+            try {
+                for (let i = 0; i < broken.size(); ++i) {
+                    const joint = broken.getJoint(i), index = this.joints.findIndex(j => j.joint.isAliasOf(joint));
+                    joint.delete();
+                    if (index >= 0) this.joints.splice(index, 1)[0].joint.delete();
+                }
+            } finally {
+                broken.delete();
+            }
+        }
+
+        // An explosion, remembered for a moment so that it can be drawn.
+        blast(center, radius, impulse) {
+            this.physics.explode(this.engine, center, radius, impulse, false).delete();
+            this.blasts = this.blasts.filter(b => this.sceneTime - b.time < 1);
+            this.blasts.push({...center, radius, time: this.sceneTime});
         }
 
         // Dynamic body under a world point, or null. The query result is an
@@ -424,6 +501,7 @@
             this.disposed = true;
             for (const j of this.joints) j.joint.delete();
             for (const b of this.bodies) b.body.delete();
+            for (const handle of this.owned) handle.delete();
             this.engine.delete();
             this.joints.length = 0;
             this.bodies.length = 0;
@@ -431,19 +509,8 @@
         }
     }
 
-    // Moment of inertia per unit mass about the centre, from the shape.
-    function gyration(r) {
-        if (r.kind === 'circle') return r.radius * r.radius / 2;
-        if (r.kind === 'box') return (r.width * r.width + r.height * r.height) / 12;
-        // Capsule: a 2h by 2r rectangle and two half discs.
-        const h = r.halfLength, q = r.radius, bar = 4 * h * q, ends = Math.PI * q * q;
-        const centroid = 4 * q / (3 * Math.PI);
-        return (bar * (h * h + q * q) / 3 + ends * (q * q / 2 + h * h + 2 * h * centroid)) / (bar + ends);
-    }
-
     // Interpolated pose between the previous and current step.
     function renderPose(record, alpha) {
-        if (record.isStatic) return {x: record.x, y: record.y, a: record.a};
         let da = record.a - record.pa;
         if (da > Math.PI) da -= 2 * Math.PI; else if (da < -Math.PI) da += 2 * Math.PI;
         return {
@@ -787,7 +854,7 @@
             solverIterations: STACKED_ITERATIONS, build: buildMachines},
         {name: 'Car and sensors',
             description: 'A car on wheel-joint suspension drives to a sensor goal, which counts each entry.',
-            controls: 'Left/Right or A/D drive',
+            controls: 'Left and Right drive it',
             solverIterations: STACKED_ITERATIONS, build: buildCar},
         {name: 'Joints gallery',
             description: 'Weld cantilever, soft weld, rope, spring and wheel suspension rig.',
@@ -795,6 +862,8 @@
         ...Labs.LABS,
         {name: 'Galton board', description: 'Balls bounce through rows of pegs and pile up in a bell curve.',
             solverIterations: DEFAULT_ITERATIONS, previewSteps: 420, build: buildGalton},
+        ...Toys.TOYS,
+        Game.SCENE,
     ];
 
     return {
