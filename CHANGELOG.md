@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
-- The web playground has a new design, with a live energy chart, readings for the
-  body you grab, slow motion, velocity arrows, trails, a dark theme and a layout for
-  phones. Six new labs draw the exact solution over the simulation and compare the
-  numbers. See [web playground](docs/web-playground.md#labs).
+Existing code compiles unchanged, but scenes move differently: jointed swings and
+springs keep energy they used to lose or gain. If a scene relied on the old losses,
+add damping to its springs or bodies.
+
 - Pendulums and other jointed bodies that touch nothing keep their energy. They now
   take a RATTLE step, which is symplectic. Before, a pendulum released at 140 degrees
   lost 44% of its energy in five minutes and had a period 18% too short, one released
@@ -32,6 +32,11 @@
   whose middle crosses into a static body that way now stops where it first touched
   it. In 60 random scenes with heavy 150 m/s bullets, 224 bodies without CCD used to
   leave a sealed box; in 80 such scenes now, one does.
+- The web playground has a new design: lit timber, steel and lacquer instead of flat
+  shapes, a picture for every scene, a live energy chart, readings for the body you
+  grab, slow motion, velocity arrows, trails, a dark theme and a layout for phones. A
+  Galton board opens it. Six new labs draw the exact solution over the simulation and compare the
+  numbers. See [web playground](docs/web-playground.md#labs).
 
 ## 1.1.0
 

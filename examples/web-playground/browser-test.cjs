@@ -70,9 +70,9 @@ async function checkLayout(page, label) {
 
 async function testDesktop(browser, url, errors) {
     const page = await open(browser, url, {viewport: {width: 1280, height: 720}}, errors);
-    assert.equal(await page.evaluate(() => document.fonts.check('16px Jost')), true, 'the typeface loads');
-    for (let index = 0; index < 16; ++index) {
-        // The labs come after the ten scenes and have no key.
+    assert.equal(await page.evaluate(() => document.fonts.check('16px "Instrument Sans"')), true, 'the typeface loads');
+    for (let index = 0; index < 17; ++index) {
+        // The labs and the Galton board have no key.
         if (index < 10) await page.keyboard.press(String((index + 1) % 10));
         else await page.click(`[data-scene="${index}"]`);
         await page.waitForFunction(() => window.playgroundDebug().sceneTime > 0.5);
@@ -149,7 +149,7 @@ async function testTouch(browser, url, errors) {
         {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true, deviceScaleFactor: 1}, errors);
     for (const [width, height] of [[844, 390], [768, 1024], [390, 844]]) {
         await page.setViewportSize({width, height});
-        await page.selectOption('#pick', '8');
+        await page.tap('[data-scene="8"]');
         await page.waitForTimeout(400); // let the HUD refresh
         await checkLayout(page, `touch ${width}x${height}`);
         const {camera} = await debug(page);
@@ -167,7 +167,7 @@ async function testTouch(browser, url, errors) {
     await page.waitForFunction(() => parseFloat(window.playgroundDebug().status.split('speed')[1]) > 0.5);
     await touch('touchEnd');
     await page.waitForFunction(() => window.playgroundDebug().throttle === 0);
-    await page.selectOption('#pick', '0');
+    await page.tap('[data-scene="0"]');
     assert.equal(await page.isVisible('#drive'), false, 'other scenes have no drive buttons');
 
     // The readings open below the simulation, which shrinks to make room.
@@ -180,7 +180,10 @@ async function testTouch(browser, url, errors) {
     // Spreading two fingers from 100 to 200 pixels doubles the zoom and keeps
     // the world point under their midpoint.
     const start = (await debug(page)).camera;
-    const stage = await page.locator('#view').boundingBox(), middle = stage.y + stage.height / 2;
+    const middle = await page.evaluate(() => {
+        const view = document.getElementById('view'); // the page works with the rounded clientHeight
+        return view.getBoundingClientRect().top + view.clientHeight / 2;
+    });
     const worldAt = (camera, x, y) => ({x: camera.x + (x - 195) / camera.zoom, y: camera.y - (y - middle) / camera.zoom});
     const anchor = worldAt(start, 195, 200);
     await touch('touchStart', [145, 200]);
@@ -203,13 +206,13 @@ async function testTouch(browser, url, errors) {
     // A second finger releases a dragged body instead of moving it.
     await page.tap('#reset');
     await page.tap('#pause');
-    await page.selectOption('#pick', '1');
+    await page.tap('[data-scene="1"]');
     await page.waitForTimeout(100); // draw the new scene
     const box = await page.evaluate(() => {
         const c = window.playgroundDebug().camera, canvas = document.getElementById('view');
         for (let y = 100; y < canvas.clientHeight - 100; y += 4) {
-            const [r, g, b] = canvas.getContext('2d').getImageData(195, y, 1, 1).data;
-            if (r === 228 && g === 53 && b === 31) return {y: y + 2 + canvas.getBoundingClientRect().top, zoom: c.zoom};
+            const [r, g, b] = canvas.getContext('2d').getImageData(187, y, 1, 1).data;
+            if (r - b > 50 && r > g) return {y: y + 4 + canvas.getBoundingClientRect().top, zoom: c.zoom};
         }
         return null;
     });

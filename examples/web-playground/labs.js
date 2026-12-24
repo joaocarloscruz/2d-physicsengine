@@ -116,6 +116,7 @@
         s.lab = {
             title: 'Three shots at 12 m/s',
             formula: 'y = x tan \u03b8 \u2212 g x\u00b2 / (2 v\u00b2 cos\u00b2 \u03b8)',
+            math: '<mi>y</mi><mo>=</mo><mi>x</mi><mi>tan</mi><mspace width="0.17em"/><mi>θ</mi><mo>−</mo><mfrac><mrow><mi>g</mi><msup><mi>x</mi><mn>2</mn></msup></mrow><mrow><mn>2</mn><msup><mi>v</mi><mn>2</mn></msup><msup><mi>cos</mi><mspace width="0.17em"/><mn>2</mn></msup><mi>θ</mi></mrow></mfrac>',
             note: '30\u00b0 and 60\u00b0 land on the same spot. The dashed parabolas are drawn before anything moves.',
             validUntil: Math.max(...shots.map(shot => shot.flight)),
             guides: shots.map(shot => curve(0, shot.flight, 60, shot.at)),
@@ -154,6 +155,7 @@
         s.lab = {
             title: 'The period grows with the swing',
             formula: 'T = 2\u03c0 \u221a(L/g) / agm(1, cos \u03b8\u2080/2)',
+            math: '<mi>T</mi><mo>=</mo><mfrac><mrow><mn>2</mn><mi>π</mi><msqrt><mi>L</mi><mo>/</mo><mi>g</mi></msqrt></mrow><mrow><mi>agm</mi><mo>(</mo><mn>1</mn><mo>,</mo><mi>cos</mi><mspace width="0.17em"/><mfrac><msub><mi>θ</mi><mn>0</mn></msub><mn>2</mn></mfrac><mo>)</mo></mrow></mfrac>',
             note: 'The schoolbook 2\u03c0\u221a(L/g) gives ' + (2 * Math.PI * Math.sqrt(length / G)).toFixed(3) +
                 ' s for all three. The full solution is an elliptic integral.',
             validUntil: Infinity,
@@ -199,6 +201,7 @@
         s.lab = {
             title: 'A race down four 10\u00b0 slopes',
             formula: 'a = g (sin \u03b8 \u2212 \u03bc cos \u03b8),  rolling: \u2154 g sin \u03b8',
+            math: '<mtable columnalign="left" displaystyle="true"><mtr><mtd><mi>a</mi><mo>=</mo><mi>g</mi><mo>(</mo><mi>sin</mi><mspace width="0.17em"/><mi>θ</mi><mo>−</mo><mi>μ</mi><mspace width="0.17em"/><mi>cos</mi><mspace width="0.17em"/><mi>θ</mi><mo>)</mo></mtd></mtr><mtr><mtd><msub><mi>a</mi><mtext>roll</mtext></msub><mo>=</mo><mfrac><mn>2</mn><mn>3</mn></mfrac><mi>g</mi><mspace width="0.17em"/><mi>sin</mi><mspace width="0.17em"/><mi>θ</mi></mtd></mtr></mtable>',
             note: 'The ball loses to the frictionless block because a third of its energy goes into spin.',
             validUntil: Math.max(...lanes.filter(lane => lane.accel > 0).map(lane => lane.until)),
             guides: [],
@@ -238,6 +241,7 @@
         s.lab = {
             title: 'A 2 : 1 collision, from elastic to dead',
             formula: 'm\u2081v\u2081 + m\u2082v\u2082 is kept,  v\u2082\u2032 \u2212 v\u2081\u2032 = e v\u2081',
+            math: '<mtable columnalign="left" displaystyle="true"><mtr><mtd><msub><mi>m</mi><mn>1</mn></msub><msub><mi>v</mi><mn>1</mn></msub><mo>=</mo><msub><mi>m</mi><mn>1</mn></msub><msubsup><mi>v</mi><mn>1</mn><mo>′</mo></msubsup><mo>+</mo><msub><mi>m</mi><mn>2</mn></msub><msubsup><mi>v</mi><mn>2</mn><mo>′</mo></msubsup></mtd></mtr><mtr><mtd><msubsup><mi>v</mi><mn>2</mn><mo>′</mo></msubsup><mo>−</mo><msubsup><mi>v</mi><mn>1</mn><mo>′</mo></msubsup><mo>=</mo><mi>e</mi><msub><mi>v</mi><mn>1</mn></msub></mtd></mtr></mtable>',
             note: 'Frictionless gliders with restitution 1, 0.5 and 0 from top to bottom.',
             validUntil: Math.max(...lanes.map(lane => lane.until)),
             guides: [],
@@ -276,6 +280,7 @@
         s.lab = {
             title: 'Free, damped and critical springs',
             formula: 'x\u2033 + 2\u03b6\u03c9 x\u2032 + \u03c9\u00b2 x = 0',
+            math: '<mover><mi>x</mi><mo>¨</mo></mover><mo>+</mo><mn>2</mn><mi>ζ</mi><mi>ω</mi><mover><mi>x</mi><mo>˙</mo></mover><mo>+</mo><msup><mi>ω</mi><mn>2</mn></msup><mi>x</mi><mo>=</mo><mn>0</mn>',
             note: 'All three springs are 0.5 Hz. Only the damping ratio \u03b6 differs: 0, 0.1 and 1.',
             validUntil: Infinity,
             guides: springs.map(spring => [{x: spring.x - 1.4, y: middle}, {x: spring.x + 1.4, y: middle}]),
@@ -329,6 +334,7 @@
         s.lab = {
             title: 'A hanging chain finds the catenary',
             formula: 'y = a cosh(x/a),  2a sinh(d/2a) = L',
+            math: '<mtable columnalign="left" displaystyle="true"><mtr><mtd><mi>y</mi><mo>=</mo><mi>a</mi><mspace width="0.17em"/><mi>cosh</mi><mspace width="0.17em"/><mfrac><mi>x</mi><mi>a</mi></mfrac></mtd></mtr><mtr><mtd><mi>L</mi><mo>=</mo><mn>2</mn><mi>a</mi><mspace width="0.17em"/><mi>sinh</mi><mspace width="0.17em"/><mfrac><mi>d</mi><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></mtd></mtr></mtable>',
             note: 'It starts as a V and settles in light drag. Drag it around: it comes back to the same curve.',
             validUntil: Infinity,
             settles: true, // the prediction is the final shape, whatever happens before

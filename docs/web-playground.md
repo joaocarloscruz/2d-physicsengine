@@ -1,7 +1,7 @@
 # Web playground
 
 `examples/web-playground/` is a static page that runs the WebAssembly build in a
-browser: ten scenes, six labs that compare the engine with exact solutions, mouse
+browser: eleven scenes, six labs that compare the engine with exact solutions, mouse
 dragging, spawning, slow motion and live energy readings. It has no bundler,
 framework or npm dependency. See [WebAssembly](webassembly.md) for the
 module itself.
@@ -20,7 +20,7 @@ python -m http.server 8000
 ```
 
 Open <http://localhost:8000/playground.html>. The build copies `playground.html`,
-`playground.js`, `scenes.js`, `labs.js`, the typeface and the two tests next to `physics_engine.js`, and
+`playground.js`, `renderer.js`, `scenes.js`, `labs.js`, the typeface and the two tests next to `physics_engine.js`, and
 refreshes them whenever the sources change, without relinking the module. If the
 module cannot be loaded the page shows a message instead of a blank canvas.
 
@@ -33,7 +33,7 @@ module cannot be loaded the page shows a message instead of a blank canvas.
 node build-wasm/wasm/scenes-test.cjs
 ```
 
-For each of the sixteen scenes it builds the scene, runs 600 fixed steps and asserts
+For each of the seventeen scenes it builds the scene, runs 600 fixed steps and asserts
 that nothing throws, every pose and joint anchor is finite, no dynamic body leaves
 the arena, and the Tower and Pyramid top bodies end within 5 cm of where they
 started. It also drives spawning, picking, dragging with a `MouseJoint` (the joint
@@ -43,11 +43,12 @@ native heap, the live test-probe objects and the retained JavaScript values
 (`count_emval_handles`) are unchanged after repeating all scenes. Body and joint
 counts must be the same on every repeat.
 
-Three tests go further:
+Four tests go further:
 
 - **Labs:** every row of every lab is within a set tolerance of its closed form, the
   predicted poses stay within 10 cm of the bodies, no lab gains energy, and the
   closed forms themselves match known values.
+- **Galton board:** the piles form one centred bell.
 
 - **Car and sensors:** with no throttle the car does not roll (the idle brake holds
   it), with full throttle the rear motor drives it forward over the bumps into the
@@ -69,7 +70,7 @@ not otherwise depend on, and works with any WebAssembly build:
 node build-wasm/wasm/browser-test.cjs [screenshot-directory]
 ```
 
-It loads all sixteen scenes and checks that each one runs, draws and logs no error,
+It loads all seventeen scenes and checks that each one runs, draws and logs no error,
 that no panel covers another or leaves the window (desktop, tablet, and a phone in
 both orientations), and that the mouse, the keys, a two-finger pinch, slow motion, the
 lab table and the car's drive buttons work. Set `PLAYWRIGHT_CHANNEL=chrome` to use an installed Chrome.
@@ -92,14 +93,17 @@ lab table and the car's drive buttons work. Set `PLAYWRIGHT_CHANNEL=chrome` to u
 | `V`, `T` | Show velocity arrows (0.15 m long for each m/s); show trails |
 | `Tab`, `H` | Show or hide the readings; show the help. Once a control has the focus, `Tab` moves the focus as usual |
 
-The toolbar and scene list do the same. The numbered scenes are the ones in the native
+The toolbar and scene list do the same. The Galton board opens first and has no key. The numbered scenes are the ones in the native
 visualizer (`visualization/scenes.cpp`): Playground, Tower, Pyramid, Dominoes,
 Chain and pendulum, Capsules and ramps, Seesaw and mass ratio, Machines, Car and
 sensors, Joints gallery.
 
-Colour follows shape: circles are blue, boxes red, capsules yellow, and fixed bodies
-solid. Each body is two-tone so that its spin shows. The page follows the system's
-light or dark setting. The grid is one metre.
+Bodies are drawn as objects under one light: boxes as timber crates, planks and
+painted dominoes, circles as lacquered balls, wheel-joint circles as tyres, capsules
+as pills or steel links, fixed bodies as steel. `renderer.js` decides this from how a
+body is used and never changes the simulation. The scene list draws its pictures by
+building each scene and running it for a moment. The page follows the system's light
+or dark setting. The fine grid is one metre.
 
 The readings show the energy of the last eight seconds, split into motion (kinetic),
 height (potential, from the floor) and distance springs, the mass, speed and spin of
@@ -185,10 +189,10 @@ Node test.
 
 The gallery uses `createWeldJoint` (rigid, and one with `setAngularSpring`),
 `createDistanceJoint` with `setLengthRange(0, 4)` (rope) and `setSpring` (spring)
-and `createWheelJoint` with a spring and limits. Springs are drawn as a zig-zag, wheel
-joints with a bar for their stroke, and pins, welds and other joints with a round,
-hexagonal or square marker. The sensor goal is a dashed zone that fills while the car
-is in it.
+and `createWheelJoint` with a spring and limits. Springs are drawn as coils, ropes
+as twisted cord, rods and sliders as steel bars, wheel joints with a bar for their
+stroke, pins as round heads and welds as hexagonal ones. The sensor goal is a dashed
+zone that fills while the car is in it.
 
 ## Handle lifetimes
 
@@ -202,8 +206,10 @@ their handle is deleted.
 
 ## Typeface
 
-`jost.woff2` is the Latin part of [Jost](https://github.com/indestructible-type/Jost),
-under the SIL Open Font License in `jost-OFL.txt`. Keep the two files together.
+`instrument-sans.woff2` is the Latin part of
+[Instrument Sans](https://github.com/Instrument/instrument-sans), under the SIL Open
+Font License in `instrument-sans-OFL.txt`. Keep the two files together. The formulas
+are MathML.
 
 ## Limits
 

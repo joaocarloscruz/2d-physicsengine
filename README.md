@@ -11,7 +11,7 @@ or independent references. It is released under the [MIT License](LICENSE).
 The native library has no third-party runtime dependency beyond the C++ runtime.
 Catch2 is vendored for the tests. The separate visualizer uses SFML.
 
-![The web playground: three pendulums swinging in step with their exact solutions, beside a table of predicted and measured periods and an energy chart](docs/images/web-playground.png)
+![The web playground in its dark theme: three pendulums swinging in step with their exact solutions, beside a table of predicted and measured periods and an energy chart](docs/images/web-playground.png)
 
 | Pyramid | Chain and pendulum |
 |---------|--------------------|
@@ -62,7 +62,7 @@ Each module owns its state and is documented with its limits.
 ### WebAssembly
 
 - The [JavaScript API](docs/webassembly.md) covers rigid bodies, particles, soft bodies, thermal networks, charged particles, gravity, membrane and elastic waves, periodic projection and viscosity, complete periodic incompressible flow, scalar transport, ideal-gas flow (first order, or second order on request), electrostatics and lossless or Ohmic Maxwell fields. Spatial queries return owned results. Collision events are read from a bounded buffer after each step. The SPH solvers and rigid-fluid coupling need the native API.
-- The [web playground](docs/web-playground.md) runs in a browser: ten scenes to play with, and six labs that
+- The [web playground](docs/web-playground.md) runs in a browser: eleven scenes to play with, and six labs that
   check the engine live against exact solutions.
 - The build and the JavaScript API are in [WebAssembly](docs/webassembly.md). The module targets Emscripten 6.0.3 and its [exception boundary](docs/wasm-exception-boundary.md) is documented.
 

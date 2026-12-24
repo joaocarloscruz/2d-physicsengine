@@ -57,7 +57,8 @@ function runScene(physics, index, extents) {
         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
         for (let step = 0; step < STEPS; ++step) {
             scene.stepOnce();
-            for (const r of dynamic) {
+            for (const r of scene.bodies) {
+                if (r.isStatic) continue;
                 minX = Math.min(minX, r.x); maxX = Math.max(maxX, r.x);
                 minY = Math.min(minY, r.y); maxY = Math.max(maxY, r.y);
             }
@@ -222,6 +223,26 @@ function runLabs(physics, report) {
     assert.ok(Math.abs(2 * a * Math.sinh(6 / a) - 16.8) < 1e-9);
 }
 
+// The Galton board's balls end up in a single central pile that thins out
+// evenly to both sides.
+function runGalton(physics, report) {
+    const scene = Playground.createScene(physics, sceneIndexByName('Galton board'));
+    try {
+        for (let i = 0; i < 33 / scene.fixedTimeStep; ++i) scene.stepOnce();
+        const balls = scene.bodies.filter(r => !r.isStatic), slot = 0.62;
+        assert.equal(balls.length, 170);
+        const near = width => balls.filter(r => Math.abs(r.x) < width * slot).length;
+        const mean = balls.reduce((sum, r) => sum + r.x, 0) / balls.length;
+        const inner = near(2.5), middle = near(5.5) - inner, outer = balls.length - inner - middle;
+        report.push(`Galton board: mean ${(mean / slot).toFixed(2)} slots, ${inner} inner, ${middle} middle, ${outer} outer balls`);
+        assert.ok(Math.abs(mean) < slot, 'the pile is centred');
+        // A normal curve three slots wide holds 60, 33 and 7 percent.
+        assert.ok(inner > 0.5 * balls.length && middle > 2 * outer, 'the pile is a bell');
+    } finally {
+        scene.dispose();
+    }
+}
+
 // Steps until `done()` is true or `limit` steps pass; returns the steps taken.
 function stepUntil(scene, limit, done) {
     let steps = 0;
@@ -380,7 +401,7 @@ function runGallery(physics, report) {
     assert.equal(typeof physics.boundaryTestStats, 'function', 'configure PHYSICS_WASM_BOUNDARY_TEST_PROBES=ON');
     assert.equal(typeof physics.count_emval_handles, 'function', 'probe builds must export the emval counter');
     assert.equal(typeof physics.addGravity, 'function', 'module is older than the addGravity binding');
-    assert.equal(Playground.SCENES.filter(scene => !scene.lab).length, 10);
+    assert.equal(Playground.SCENES.filter(scene => !scene.lab).length, 11);
     assert.equal(Playground.SCENES.filter(scene => scene.lab).length, 6);
 
     const {facade, created} = trackHandles(physics);
@@ -397,6 +418,7 @@ function runGallery(physics, report) {
         runCar(facade, behaviour);
         runGallery(facade, behaviour);
         runLabs(facade, behaviour);
+        runGalton(facade, behaviour);
         // Body and joint counts are the same every time a scene is rebuilt.
         const serialized = JSON.stringify(counts);
         if (firstCounts === null) firstCounts = serialized;

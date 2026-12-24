@@ -1,5 +1,5 @@
-// Browser front end for the web playground: canvas renderer, camera, input,
-// readings and the animation-frame loop. Simulation logic lives in scenes.js,
+// Browser front end for the web playground: camera, input, readings and the
+// animation-frame loop. Drawing lives in renderer.js. Simulation logic lives in scenes.js,
 // the predictions of the lab scenes in labs.js.
 (function () {
     'use strict';
@@ -17,24 +17,26 @@
     const ARENA = {width: 21.2, bottom: -5.8, top: 7.4};
     const PAN_STEP_PIXELS = 24;
     const SPEEDS = [[1, '1\u00d7'], [0.5, '\u00bd'], [0.25, '\u00bc'], [0.1, '\u2152']];
-    const FIRST_SCENE = 'Pendulums';
+    const FIRST_SCENE = 'Galton board';
     const TRAIL_POINTS = 120;
     const CHART_SECONDS = 8, CHART_INTERVAL = 1 / 30;
-    const SPRING_TEETH = 8, SPRING_AMPLITUDE = 6; // pixels
-    const COLORS = {};
-    const COLOR_NAMES = ['paper', 'ink', 'soft', 'line', 'grid', 'solid', 'yellow', 'yellow-deep', 'red', 'red-deep', 'blue', 'blue-deep'];
-    // Shape decides colour, and each body is two-tone so that its spin shows.
-    const TONES = {circle: ['blue', 'blue-deep'], box: ['red', 'red-deep'], capsule: ['yellow', 'yellow-deep']};
+    const CHART_COLORS = {};
+    const THUMB = {width: 116, height: 72, steps: 50};
+    const renderer = window.PlaygroundRenderer.createRenderer();
+    const darkTheme = matchMedia('(prefers-color-scheme: dark)');
 
-    // Canvas needs resolved colours; an element resolves light-dark() for us.
-    function readColors() {
+    // The chart needs resolved colours; an element resolves light-dark() for us.
+    function readTheme() {
+        const forced = document.documentElement.dataset.theme;
+        renderer.setDark(forced ? forced === 'dark' : darkTheme.matches);
         const probe = document.createElement('i');
         document.body.appendChild(probe);
-        for (const name of COLOR_NAMES) {
+        for (const name of ['motion', 'height', 'springs', 'ink', 'line']) {
             probe.style.color = `var(--${name})`;
-            COLORS[name] = getComputedStyle(probe).color;
+            CHART_COLORS[name] = getComputedStyle(probe).color;
         }
         probe.remove();
+        if (state.scene) drawThumbnails();
     }
 
     const state = {
@@ -97,7 +99,7 @@
         const zoom = Math.min(FIT_MAX_ZOOM, width / ARENA.width, height / (ARENA.top - ARENA.bottom));
         // Spare height goes mostly above, so that things stand low in the view.
         const spare = Math.max(height / zoom - (ARENA.top - ARENA.bottom), 0);
-        Object.assign(state.camera, {x: 0, y: (ARENA.top + ARENA.bottom) / 2 + 0.2 * spare, zoom: Math.max(MIN_ZOOM, zoom)});
+        Object.assign(state.camera, {x: 0, y: (ARENA.top + ARENA.bottom) / 2 + 0.36 * spare, zoom: Math.max(MIN_ZOOM, zoom)});
         state.framed = true;
     }
 
@@ -124,9 +126,8 @@
         for (const button of document.querySelectorAll('#scenes button')) {
             const current = Number(button.dataset.scene) === index;
             button.setAttribute('aria-pressed', String(current));
-            if (current) button.scrollIntoView({block: 'nearest'});
+            if (current) button.scrollIntoView({block: 'nearest', inline: 'center'});
         }
-        $('pick').value = String(index);
         document.title = `${Playground.SCENES[index].name} \u00b7 Physics playground`;
         describeScene();
         state.lastHud = 0;
@@ -136,7 +137,9 @@
     function describeScene() {
         const {lab} = state.scene, definition = Playground.SCENES[state.sceneIndex];
         $('title').textContent = lab ? lab.title : definition.name;
-        $('formula').textContent = lab ? lab.formula : '';
+        // Constant markup from labs.js, never user input.
+        $('formula').innerHTML = lab ? `<math display="block">${lab.math}</math>` : '';
+        $('formula').setAttribute('aria-label', lab ? lab.formula : '');
         $('formula').hidden = !lab;
         $('note').textContent = lab ? lab.note : definition.description;
         $('results').hidden = !lab;
@@ -168,35 +171,27 @@
     const sceneDrives = () => Boolean(Playground.SCENES[state.sceneIndex].controls);
 
     function buildSceneButtons() {
+        // The opening scene leads its shelf; the rest keep their key order.
         const groups = [['Theory against engine', true], ['Scenes', false]];
         for (const [title, lab] of groups) {
-            const heading = document.createElement('h2');
+            const heading = document.createElement('h2'), shelf = document.createElement('div');
             heading.textContent = title;
-            const options = document.createElement('optgroup');
-            options.label = title;
-            $('scenes').append(heading);
-            $('pick').append(options);
+            shelf.className = 'shelf';
+            if (lab) $('scenes').append(heading, shelf); else $('scenes').prepend(heading, shelf);
             Playground.SCENES.forEach((scene, index) => {
                 if (Boolean(scene.lab) !== lab) return;
-                const button = document.createElement('button');
+                const button = document.createElement('button'), name = document.createElement('span');
                 button.type = 'button';
                 button.dataset.scene = String(index);
-                button.title = scene.description;
+                button.title = scene.description + (sceneKey(index) ? ` (${sceneKey(index)})` : '');
                 button.setAttribute('aria-pressed', 'false');
-                button.textContent = scene.name;
-                if (sceneKey(index)) {
-                    const key = document.createElement('kbd');
-                    key.textContent = sceneKey(index);
-                    button.append(key);
-                }
-                $('scenes').append(button);
-                options.append(new Option(scene.name, String(index)));
+                name.textContent = scene.name;
+                const picture = document.createElement('canvas');
+                picture.setAttribute('aria-hidden', 'true');
+                button.append(picture, name);
+                if (scene.name === FIRST_SCENE) shelf.prepend(button); else shelf.append(button);
             });
         }
-        $('pick').addEventListener('change', event => {
-            loadScene(Number(event.target.value), true);
-            event.target.blur(); // or the keys would keep changing the scene
-        });
         for (const [value, label] of SPEEDS) {
             const button = document.createElement('button');
             button.type = 'button';
@@ -207,6 +202,33 @@
             $('speeds').append(button);
         }
         setSpeed(1);
+    }
+
+    // Pictures for the scene list: each scene is built, run for a moment, drawn
+    // and disposed, one per task so that the page stays responsive.
+    let thumbnailRun = 0;
+    function drawThumbnails() {
+        const run = ++thumbnailRun, buttons = [...document.querySelectorAll('#scenes button')];
+        const next = () => {
+            const button = buttons.shift();
+            if (!button || run !== thumbnailRun || state.failed) return;
+            const index = Number(button.dataset.scene), picture = button.querySelector('canvas');
+            const {width, height, steps} = THUMB, dpr = 2;
+            picture.width = width * dpr;
+            picture.height = height * dpr;
+            const scene = Playground.createScene(state.physics, index);
+            try {
+                for (let i = 0; i < (Playground.SCENES[index].previewSteps || steps); ++i) scene.stepOnce();
+                const context = picture.getContext('2d');
+                context.scale(dpr, dpr);
+                renderer.draw(context, {x: 0, y: 0.3, zoom: height / 12.4, width, height}, scene, 1,
+                    {plain: true, guides: scene.lab && scene.lab.guides});
+            } finally {
+                scene.dispose();
+            }
+            setTimeout(next, 0);
+        };
+        setTimeout(next, 0);
     }
 
     function setSpeed(value) {
@@ -224,14 +246,11 @@
 
     // Wide windows show the readings unless hidden; narrow ones open them on demand.
     function toggleReadings() {
-        const side = $('side');
         if (matchMedia('(max-width: 1040px)').matches) {
-            const open = side.classList.toggle('open');
+            const open = $('side').classList.toggle('open');
             $('readingsButton').setAttribute('aria-expanded', String(open));
         } else {
-            const hidden = side.style.display === 'none';
-            side.style.display = hidden ? '' : 'none';
-            document.body.style.gridTemplateColumns = hidden ? '' : '208px minmax(0, 1fr) 0';
+            document.body.classList.toggle('wide');
         }
         resize();
     }
@@ -248,6 +267,7 @@
     function togglePause() {
         state.paused = !state.paused;
         $('pauseLabel').textContent = state.paused ? 'Play' : 'Pause';
+        $('pause').setAttribute('aria-label', $('pauseLabel').textContent);
         $('pauseIcon').setAttribute('d', state.paused ? 'M3 1l12 7-12 7z' : 'M2 1h4v14H2zM10 1h4v14h-4z');
     }
 
@@ -359,7 +379,6 @@
         const key = event.key.toLowerCase();
         const scene = sceneForKey(key);
         const pan = PAN_STEP_PIXELS / state.camera.zoom;
-        if (event.target.closest && event.target.closest('select')) return;
         // Tab must keep moving the focus for people who navigate by keyboard.
         if (key === 'tab' && document.activeElement !== document.body) return;
         if (key.startsWith('arrow') && (event.shiftKey || !sceneDrives() || key === 'arrowup' || key === 'arrowdown')) state.framed = false;
@@ -425,289 +444,35 @@
     });
     const stageSize = new ResizeObserver(resize);
     stageSize.observe(canvas);
-    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors);
-    const themeChange = new MutationObserver(readColors);
+    darkTheme.addEventListener('change', readTheme);
+    const themeChange = new MutationObserver(readTheme);
     themeChange.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
 
     // ---- drawing --------------------------------------------------------------
-
-    function bodyPath(r) {
-        ctx.beginPath();
-        if (r.kind === 'circle') {
-            ctx.arc(0, 0, r.radius, 0, 2 * Math.PI);
-        } else if (r.kind === 'box') {
-            ctx.rect(-r.width / 2, -r.height / 2, r.width, r.height);
-        } else {
-            // Capsule: a spine of half-length halfLength along the local x axis.
-            ctx.arc(r.halfLength, 0, r.radius, -Math.PI / 2, Math.PI / 2);
-            ctx.arc(-r.halfLength, 0, r.radius, Math.PI / 2, 1.5 * Math.PI);
-            ctx.closePath();
-        }
-    }
-
-    // World-space drawing: metres, y up, for everything except joint markers.
-    function inBodyFrame(pose, paint) {
-        const at = toScreen(pose), zoom = state.camera.zoom;
-        ctx.save();
-        ctx.translate(at.x, at.y);
-        ctx.scale(zoom, -zoom);
-        ctx.rotate(pose.a);
-        paint(1 / zoom);
-        ctx.restore();
-    }
-
-    function drawBody(r, dragged) {
-        inBodyFrame(Playground.renderPose(r, state.alpha), pixel => {
-            bodyPath(r);
-            if (r.sensor) {
-                const inside = state.scene.goal && state.scene.goal.inside;
-                ctx.globalAlpha = inside ? 0.9 : 0.25;
-                ctx.fillStyle = COLORS.yellow;
-                ctx.fill();
-                ctx.globalAlpha = 1;
-                ctx.setLineDash([8 * pixel, 6 * pixel]);
-                ctx.lineWidth = 2 * pixel;
-                ctx.strokeStyle = COLORS.ink;
-                ctx.stroke();
-                return;
-            }
-            if (r.isStatic) {
-                ctx.fillStyle = r.ghost ? COLORS.line : COLORS.solid;
-                ctx.fill();
-                return;
-            }
-            const [tone, deep] = TONES[r.kind];
-            ctx.fillStyle = COLORS[tone];
-            ctx.fill();
-            // The darker half: half a disc, a triangle, or one end.
-            ctx.save();
-            ctx.clip();
-            ctx.beginPath();
-            if (r.kind === 'box') {
-                ctx.moveTo(-r.width / 2, -r.height / 2);
-                ctx.lineTo(r.width / 2, -r.height / 2);
-                ctx.lineTo(r.width / 2, r.height / 2);
-            } else if (r.kind === 'circle') {
-                ctx.arc(0, 0, r.radius, Math.PI, 2 * Math.PI);
-            } else {
-                ctx.rect(0, -r.radius, r.halfLength + r.radius, 2 * r.radius);
-            }
-            ctx.fillStyle = COLORS[deep];
-            ctx.fill();
-            ctx.restore();
-            bodyPath(r);
-            ctx.lineWidth = (dragged || r === state.selected ? 3.5 : 1.25) * pixel;
-            ctx.strokeStyle = dragged || r === state.selected ? COLORS.ink : COLORS.paper;
-            ctx.stroke();
-        });
-    }
-
-    function drawGrid() {
-        const {width, height} = viewSize(), low = toWorld(0, height), high = toWorld(width, 0);
-        const step = state.camera.zoom < 16 ? 5 : 1;
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = COLORS.grid;
-        ctx.beginPath();
-        for (let x = Math.ceil(low.x / step) * step; x <= high.x; x += step) {
-            const px = Math.round(toScreen({x, y: 0}).x) + 0.5;
-            ctx.moveTo(px, 0); ctx.lineTo(px, height);
-        }
-        for (let y = Math.ceil(low.y / step) * step; y <= high.y; y += step) {
-            const py = Math.round(toScreen({x: 0, y}).y) + 0.5;
-            ctx.moveTo(0, py); ctx.lineTo(width, py);
-        }
-        ctx.stroke();
-    }
-
-    // The ground and walls run on past the view, so the arena has no far side.
-    function drawEdge(r) {
-        const {width, height} = viewSize();
-        const from = toScreen({x: r.x - r.width / 2, y: r.y + r.height / 2}), to = toScreen({x: r.x + r.width / 2, y: 0});
-        ctx.fillStyle = COLORS.solid;
-        if (r.edge === 'floor') ctx.fillRect(0, from.y, width, Math.max(height - from.y, 0));
-        else if (r.edge === 'left') ctx.fillRect(0, from.y, Math.max(to.x, 0), Math.max(height - from.y, 0));
-        else ctx.fillRect(from.x, from.y, Math.max(width - from.x, 0), Math.max(height - from.y, 0));
-    }
 
     // Time shown on screen: the drawn poses lag the newest step by 1 - alpha.
     const shownTime = () => Math.max(state.scene.sceneTime - (1 - state.alpha) * state.scene.fixedTimeStep, 0);
     const theoryHolds = () => state.scene.lab && (state.scene.lab.settles || !state.scene.disturbed);
 
-    function drawTheory() {
-        if (!theoryHolds()) return;
-        ctx.strokeStyle = COLORS.soft;
-        ctx.lineWidth = 2;
-        ctx.setLineDash([3, 6]);
-        for (const guide of state.scene.lab.guides) {
-            ctx.beginPath();
-            for (const point of guide) { const p = toScreen(point); ctx.lineTo(p.x, p.y); }
-            ctx.stroke();
-        }
-        ctx.setLineDash([]);
-    }
-
-    // Where the theory puts each body now, drawn over the engine's body.
-    function drawGhosts() {
-        if (!theoryHolds()) return;
-        for (const ghost of state.scene.lab.ghosts(shownTime())) {
-            inBodyFrame(ghost, pixel => {
-                bodyPath(ghost.record);
-                ctx.lineWidth = (state.camera.zoom < 25 ? 1.5 : 2.5) * pixel;
-                ctx.setLineDash(state.camera.zoom < 25 ? [3 * pixel, 3 * pixel] : [6 * pixel, 5 * pixel]);
-                ctx.strokeStyle = COLORS.ink;
-                ctx.stroke();
-            });
-        }
-    }
-
-    function drawTrails() {
-        ctx.lineWidth = 2.5;
-        ctx.lineJoin = 'round';
+    function recordTrails() {
+        if (state.paused) return;
         for (const r of state.scene.bodies) {
             if (r.isStatic) continue;
-            const pose = Playground.renderPose(r, state.alpha);
             const trail = r.trail || (r.trail = []);
-            if (!state.paused) {
-                trail.push(pose);
-                if (trail.length > TRAIL_POINTS) trail.shift();
-            }
-            ctx.strokeStyle = COLORS[TONES[r.kind][0]];
-            // Four pieces, fading toward the past.
-            for (let part = 0; part < 4; ++part) {
-                const from = Math.floor(trail.length * part / 4), to = Math.floor(trail.length * (part + 1) / 4);
-                ctx.globalAlpha = 0.15 + 0.2 * part;
-                ctx.beginPath();
-                for (let i = from; i <= to && i < trail.length; ++i) { const p = toScreen(trail[i]); ctx.lineTo(p.x, p.y); }
-                ctx.stroke();
-            }
-            ctx.globalAlpha = 1;
+            trail.push(Playground.renderPose(r, state.alpha));
+            if (trail.length > TRAIL_POINTS) trail.shift();
         }
-    }
-
-    // One arrow per moving body: 0.15 m long for each m/s.
-    function drawVelocities() {
-        ctx.strokeStyle = ctx.fillStyle = COLORS.ink;
-        ctx.lineWidth = 2.5;
-        for (const r of state.scene.bodies) {
-            if (r.isStatic) continue;
-            const v = r.body.getVelocity(), speed = Math.hypot(v.x, v.y);
-            if (speed < 0.15) continue;
-            const pose = Playground.renderPose(r, state.alpha), from = toScreen(pose);
-            const to = toScreen({x: pose.x + 0.15 * v.x, y: pose.y + 0.15 * v.y});
-            const ux = v.x / speed, uy = -v.y / speed;
-            ctx.beginPath();
-            ctx.moveTo(from.x, from.y);
-            ctx.lineTo(to.x, to.y);
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.moveTo(to.x + 9 * ux, to.y + 9 * uy);
-            ctx.lineTo(to.x - 5 * uy, to.y + 5 * ux);
-            ctx.lineTo(to.x + 5 * uy, to.y - 5 * ux);
-            ctx.fill();
-        }
-    }
-
-    // A zig-zag between two screen points, for spring-like joints.
-    function zigzag(a, b) {
-        const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        if (length >= 2 * SPRING_AMPLITUDE) {
-            const nx = -dy / length, ny = dx / length;
-            for (let i = 0; i < 2 * SPRING_TEETH; ++i) {
-                const t = (i + 0.5) / (2 * SPRING_TEETH), offset = i % 2 === 0 ? SPRING_AMPLITUDE : -SPRING_AMPLITUDE;
-                ctx.lineTo(a.x + dx * t + nx * offset, a.y + dy * t + ny * offset);
-            }
-        }
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-    }
-
-    function drawJoints() {
-        const alpha = state.alpha;
-        for (const j of state.scene.joints) {
-            const a = toScreen(Playground.anchorPoint(j.a, j.localA, alpha));
-            const b = toScreen(Playground.anchorPoint(j.b, j.localB, alpha));
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = COLORS.ink;
-            if (j.kind === 'wheel') {
-                // The suspension stroke along the axis through the chassis anchor.
-                const axis = j.joint.getAxis();
-                const lower = j.joint.areLimitsEnabled() ? j.joint.getLowerLimit() : -0.3;
-                const upper = j.joint.areLimitsEnabled() ? j.joint.getUpperLimit() : 0.3;
-                const base = Playground.anchorPoint(j.a, j.localA, alpha);
-                const low = toScreen({x: base.x + axis.x * lower, y: base.y + axis.y * lower});
-                const high = toScreen({x: base.x + axis.x * upper, y: base.y + axis.y * upper});
-                ctx.save();
-                ctx.lineWidth = 7;
-                ctx.strokeStyle = COLORS.line;
-                ctx.beginPath();
-                ctx.moveTo(low.x, low.y);
-                ctx.lineTo(high.x, high.y);
-                ctx.stroke();
-                ctx.restore();
-            }
-            if (j.kind === 'spring') {
-                zigzag(a, b);
-            } else {
-                ctx.beginPath();
-                ctx.moveTo(a.x, a.y);
-                ctx.lineTo(b.x, b.y);
-                ctx.stroke();
-            }
-            // Round markers for revolute and wheel joints, hexagons for welds, squares otherwise.
-            for (const p of [a, b]) {
-                ctx.beginPath();
-                if (j.kind === 'revolute' || j.kind === 'wheel') {
-                    ctx.arc(p.x, p.y, 3.5, 0, 2 * Math.PI);
-                } else if (j.kind === 'weld') {
-                    for (let i = 0; i < 6; ++i) {
-                        const t = i * Math.PI / 3;
-                        ctx.lineTo(p.x + 3.5 * Math.cos(t), p.y + 3.5 * Math.sin(t));
-                    }
-                    ctx.closePath();
-                } else {
-                    ctx.rect(p.x - 3.5, p.y - 3.5, 7, 7);
-                }
-                ctx.fillStyle = COLORS.paper;
-                ctx.fill();
-                ctx.stroke();
-            }
-        }
-    }
-
-    function drawDragLine() {
-        const drag = state.scene.drag;
-        if (!drag) return;
-        const from = toScreen(Playground.anchorPoint(drag.record, drag.localAnchor, state.alpha));
-        const to = toScreen(drag.target);
-        ctx.strokeStyle = COLORS.ink;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(from.x, from.y);
-        ctx.lineTo(to.x, to.y);
-        ctx.stroke();
     }
 
     function draw() {
-        const dpr = canvas.width / Math.max(canvas.clientWidth, 1);
+        const dpr = canvas.width / Math.max(canvas.clientWidth, 1), {scene} = state;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = COLORS.paper;
-        ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
-        const scene = state.scene;
-        const dragged = scene.drag && scene.drag.record;
-        drawGrid();
-        // Sensor zones first, then fixed bodies, so dynamic ones are never hidden behind them.
-        for (const r of scene.bodies) if (r.sensor) drawBody(r, false);
-        for (const r of scene.bodies) if (r.edge) drawEdge(r);
-        for (const r of scene.bodies) if (r.isStatic && !r.sensor && !r.edge) drawBody(r, false);
-        drawTheory();
-        if (state.trails) drawTrails();
-        for (const r of scene.bodies) if (!r.isStatic) drawBody(r, r === dragged);
-        drawJoints();
-        drawGhosts();
-        if (state.velocity) drawVelocities();
-        drawDragLine();
+        if (state.trails) recordTrails();
+        const holds = theoryHolds();
+        renderer.draw(ctx, {...state.camera, ...viewSize()}, scene, state.alpha, {
+            guides: holds ? scene.lab.guides : null, ghosts: holds ? scene.lab.ghosts(shownTime()) : null,
+            trails: state.trails, velocity: state.velocity, selected: state.selected,
+        });
     }
 
     // ---- readings -------------------------------------------------------------
@@ -736,24 +501,29 @@
         const total = e => e.kinetic + e.potential + e.spring;
         const top = Math.max(1, ...energy.map(total)) * 1.08, start = Math.max(0, state.scene.sceneTime - CHART_SECONDS);
         const x = e => (e.t - start) / CHART_SECONDS * width, y = value => height - 1 - value / top * (height - 4);
-        const layers = [['blue', () => 0, e => e.potential], ['red', e => e.potential, e => e.potential + e.kinetic],
-            ['yellow', e => e.potential + e.kinetic, total]];
+        c.strokeStyle = CHART_COLORS.line;
+        c.lineWidth = 1;
+        c.beginPath();
+        for (let second = Math.ceil(start); second < start + CHART_SECONDS; ++second) {
+            const px = Math.round((second - start) / CHART_SECONDS * width) + 0.5;
+            c.moveTo(px, 0); c.lineTo(px, height);
+        }
+        for (const part of [0.25, 0.5, 0.75]) { const py = Math.round(height * part) + 0.5; c.moveTo(0, py); c.lineTo(width, py); }
+        c.stroke();
+        const layers = [['height', () => 0, e => e.potential], ['motion', e => e.potential, e => e.potential + e.kinetic],
+            ['springs', e => e.potential + e.kinetic, total]];
         for (const [color, low, high] of layers) {
             c.beginPath();
             for (const e of energy) c.lineTo(x(e), y(high(e)));
             for (let i = energy.length - 1; i >= 0; --i) c.lineTo(x(energy[i]), y(low(energy[i])));
-            c.fillStyle = COLORS[color];
+            c.fillStyle = CHART_COLORS[color];
             c.fill();
         }
         c.beginPath();
         for (const e of energy) c.lineTo(x(e), y(total(e)));
-        c.lineWidth = 2.5;
-        c.strokeStyle = COLORS.ink;
-        c.stroke();
-        c.beginPath();
-        c.moveTo(0, height - 0.5);
-        c.lineTo(width, height - 0.5);
-        c.lineWidth = 1;
+        c.lineWidth = 2;
+        c.lineJoin = 'round';
+        c.strokeStyle = CHART_COLORS.ink;
         c.stroke();
     }
 
@@ -779,7 +549,7 @@
         $('body').hidden = !picked;
         if (picked) {
             const v = picked.body.getVelocity();
-            $('bodyName').textContent = {circle: 'Circle', box: 'Box', capsule: 'Capsule'}[picked.kind];
+            $('bodyName').textContent = {circle: 'Ball', box: 'Box', capsule: 'Capsule'}[picked.kind];
             $('bodyMass').textContent = `${picked.body.getMass().toFixed(2)} kg`;
             $('bodySpeed').textContent = `${Math.hypot(v.x, v.y).toFixed(2)} m/s`;
             $('bodySpin').textContent = `${picked.body.getAngularVelocity().toFixed(2)} rad/s`;
@@ -820,10 +590,11 @@
 
     function start(physics) {
         state.physics = physics;
-        readColors();
+        readTheme();
         resize();
         buildSceneButtons();
         loadScene(Playground.SCENES.findIndex(scene => scene.name === FIRST_SCENE), true);
+        drawThumbnails();
         // Read-only view of the running state, for debugging from the console.
         window.playgroundDebug = () => ({
             scene: Playground.SCENES[state.sceneIndex].name, bodies: state.scene.bodyCount,

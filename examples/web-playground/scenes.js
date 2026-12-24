@@ -48,7 +48,7 @@
             this.byId = new Map();       // BigInt body id -> record
             this.controllers = [];       // (scene, sceneTime) called before every step
             this.input = {throttle: 0};  // vehicle throttle in [-1, 1], set by the page
-            this.status = null;          // optional () => string with extra HUD lines
+            this.status = null;          // optional () => string with extra status lines
             this.goal = null;            // car scene: {record, inside, entries, exits}
             this.lab = null;             // lab scenes: the prediction, see labs.js
             this.disturbed = false;      // the user touched a lab, so its prediction is off
@@ -142,7 +142,7 @@
 
         // Optional {spring: [frequency, damping], range: [min, max]}. The record
         // kind tells the renderer how to draw it: a plain distance joint, a
-        // spring (zig-zag) or a rope (free between the stops).
+        // spring (coil) or a rope (free between the stops).
         distance(a, b, length, options = {}) {
             const joint = this.physics.createDistanceJoint(a.body, b.body, length, ZERO, ZERO);
             let kind = 'distance';
@@ -340,7 +340,7 @@
 
         // Grabs `record` at a world point with a MouseJoint, which pulls the
         // grab point toward the target with a 5 Hz damped spring and a force cap
-        // of 1000 * mass (the same feel as the native visualizer). The joint
+        // of 200 N per kilogram. The joint
         // needs a static body that is already in the engine, so a tiny
         // collision-free ground body is created for the drag and removed with
         // it. Neither is listed in `bodies` or `joints`.
@@ -737,6 +737,34 @@
         s.revolute(hub, arm, ZERO, {x: -0.5 * armLength, y: 0}).setMotor(true, 1.6, 5000);
     }
 
+    // Balls dropped one by one through six rows of pegs pile up in a bell
+    // curve. The bounce matters: dead balls keep their sideways speed from peg
+    // to peg and skate to the edges, bouncy ones lose track of where they came
+    // from. The drop points come from a fixed sequence, so every run is alike.
+    function buildGalton(s) {
+        s.arena();
+        const spacing = 0.62, rows = 6, rowHeight = 0.6, topY = 3.6, slots = 17, binHeight = 3.4, balls = 170;
+        const peg = material(1, 0.5, 0.1, 0.08), marble = material(2, 0.5, 0.1, 0.08), fixed = {isStatic: true, material: peg};
+        for (let row = 0; row < rows; ++row) {
+            const count = slots - 1 - row % 2;
+            for (let i = 0; i < count; ++i) {
+                s.ball(0.07, {x: (i - (count - 1) / 2) * spacing, y: topY - row * rowHeight}, fixed).peg = true;
+            }
+        }
+        for (let i = 0; i <= slots; ++i) {
+            s.box(0.07, binHeight, {x: (i - slots / 2) * spacing, y: FLOOR_TOP + binHeight / 2}, fixed);
+        }
+        for (const side of [-1, 1]) s.box(0.1, 1.2, {x: side * 0.33, y: 4.85}, fixed); // the chute
+        let dropped = 0, seed = 31337;
+        const drop = () => {
+            seed = seed * 16807 % 2147483647;
+            ++dropped;
+            s.ball(0.14, {x: (seed / 2147483647 - 0.5) * 0.14, y: 5.8}, {material: marble});
+        };
+        drop();
+        s.controllers.push((scene, time) => { if (dropped < balls && time >= dropped * 0.15) drop(); });
+    }
+
     const DEFAULT_ITERATIONS = 10, STACKED_ITERATIONS = 20;
     const SCENES = [
         {name: 'Playground', description: 'Two boxes and a ball; spawn more and drag them.',
@@ -765,6 +793,8 @@
             description: 'Weld cantilever, soft weld, rope, spring and wheel suspension rig.',
             solverIterations: STACKED_ITERATIONS, build: buildGallery},
         ...Labs.LABS,
+        {name: 'Galton board', description: 'Balls bounce through rows of pegs and pile up in a bell curve.',
+            solverIterations: DEFAULT_ITERATIONS, previewSteps: 420, build: buildGalton},
     ];
 
     return {
