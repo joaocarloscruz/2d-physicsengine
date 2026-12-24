@@ -5,6 +5,8 @@
 #include "trig_cache.h"
 #include "physics/math/vector2.h"
 #include <stdexcept>
+#include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <limits> // Required for std::numeric_limits
 
@@ -142,10 +144,45 @@ namespace PhysicsEngine {
             || body.partBoundsOrientation != body.orientation) {
             body.partBounds.clear();
             for (std::size_t i = 0; i < count; ++i) body.partBounds.push_back(PartBody(body, i)->GetAABB());
+            body.partsBounds = body.partBounds.front();
+            for (const AABB& box : body.partBounds) {
+                AABB& all = body.partsBounds;
+                all.min = {std::min(all.min.x, box.min.x), std::min(all.min.y, box.min.y)};
+                all.max = {std::max(all.max.x, box.max.x), std::max(all.max.y, box.max.y)};
+            }
+            body.partOrder.clear();
             body.partBoundsPosition = body.position;
             body.partBoundsOrientation = body.orientation;
         }
         return body.partBounds;
+    }
+
+    void Detail::PartsNear(const RigidBody& body, const AABB& box, std::vector<std::size_t>& parts) {
+        const auto& bounds = PartBounds(body);
+        parts.clear();
+        if (bounds.size() <= 8) {
+            for (std::size_t i = 0; i < bounds.size(); ++i)
+                if (box.IsOverlapping(bounds[i])) parts.push_back(i);
+            return;
+        }
+        auto& order = body.partOrder;
+        auto& reach = body.partReach;
+        if (order.empty()) {
+            order.resize(bounds.size());
+            std::iota(order.begin(), order.end(), std::size_t{0});
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                return bounds[a].min.x != bounds[b].min.x ? bounds[a].min.x < bounds[b].min.x : a < b;
+            });
+            reach.resize(bounds.size());
+            float furthest = -std::numeric_limits<float>::infinity();
+            for (std::size_t k = 0; k < order.size(); ++k)
+                reach[k] = furthest = std::max(furthest, bounds[order[k]].max.x);
+        }
+        const auto end = std::upper_bound(order.begin(), order.end(), box.max.x,
+            [&](float x, std::size_t part) { return x < bounds[part].min.x; });
+        for (std::size_t k = static_cast<std::size_t>(end - order.begin()); k-- > 0 && reach[k] >= box.min.x;)
+            if (box.IsOverlapping(bounds[order[k]])) parts.push_back(order[k]);
+        std::sort(parts.begin(), parts.end());
     }
 
     namespace {
@@ -544,13 +581,8 @@ namespace PhysicsEngine {
                     {StoreBound(DirectedSum(position.x, reachX, true), true),
                      StoreBound(DirectedSum(position.y, reachY, true), true)}};
         } else if (IsCompound()) {
-            const auto& bounds = Detail::PartBounds(*this);
-            AABB all = bounds.front();
-            for (const AABB& box : bounds) {
-                all.min = {std::min(all.min.x, box.min.x), std::min(all.min.y, box.min.y)};
-                all.max = {std::max(all.max.x, box.max.x), std::max(all.max.y, box.max.y)};
-            }
-            return all;
+            Detail::PartBounds(*this);
+            return partsBounds;
         }
         throw std::invalid_argument("RigidBody bounds require a supported shape.");
     }

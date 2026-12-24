@@ -82,6 +82,7 @@ struct CharacterController::Sweep {
         AABB box;
         box.min = Float(at - reach - D2{radius, radius + half});
         box.max = Float(at + reach + D2{radius, radius + half});
+        std::vector<std::size_t> near;
         for (const RigidBodyPtr& other : c.world->getBodies()) {
             if (other == c.body || other->IsSensor() || other == c.dropping || !c.body->CanCollideWith(*other)
                 || !other->GetAABB().IsOverlapping(box) || (c.filter && !c.filter(*other))) continue;
@@ -95,9 +96,9 @@ struct CharacterController::Sweep {
                 const double sole = at.dot(obstacle.up) - half * std::abs(obstacle.up.y) - radius;
                 if (other != c.ground && sole < face - 2 * skin) continue; // passing through
             }
-            const auto& bounds = Detail::PartBounds(*other);
-            for (std::size_t i = 0; i < bounds.size(); ++i)
-                if (bounds[i].IsOverlapping(box) && Detail::MakePartProxy(*other->shape, i, obstacle.proxy))
+            Detail::PartsNear(*other, box, near);
+            for (const std::size_t i : near)
+                if (Detail::MakePartProxy(*other->shape, i, obstacle.proxy))
                     obstacles.push_back(obstacle);
         }
     }

@@ -234,3 +234,27 @@ TEST_CASE("Compound scenes conserve momentum and repeat exactly", "[compound]") 
         REQUIRE(first[i]->orientation == second[i]->orientation);
     }
 }
+
+TEST_CASE("The neighbours of a box in long terrain are those a scan finds", "[compound]") {
+    std::vector<Vector2> line;
+    for (int i = 0; i <= 200; ++i) line.push_back({i * 0.5f, 2.0f * std::sin(0.4f * i)});
+    // A loop as well: its parts overlap in x.
+    std::vector<Vector2> loop;
+    for (int i = 0; i < 60; ++i) loop.push_back({10 * std::cos(0.1047f * i), -10 * std::sin(0.1047f * i)});
+    for (const Compound& shape : {Compound::Terrain(line, 1.5f), Compound::Terrain(loop, 1.0f, true)}) {
+        RigidBody body(shape, Material{}, {3, -2}, true);
+        for (int turn = 0; turn < 2; ++turn) { // the index follows the pose
+            body.SetOrientation(0.7f * turn);
+            const auto& bounds = Detail::PartBounds(body);
+            std::vector<std::size_t> found, expected;
+            for (int k = 0; k < 400; ++k) {
+                const Vector2 low{-20 + 0.37f * (k % 330), -20 + 1.13f * (k % 37)};
+                const AABB box{low, low + Vector2{0.1f + 0.05f * (k % 50), 0.1f + 0.3f * (k % 11)}};
+                expected.clear();
+                for (std::size_t i = 0; i < bounds.size(); ++i) if (box.IsOverlapping(bounds[i])) expected.push_back(i);
+                Detail::PartsNear(body, box, found);
+                REQUIRE(found == expected);
+            }
+        }
+    }
+}

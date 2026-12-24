@@ -18,6 +18,7 @@ namespace PhysicsEngine {
     namespace Detail {
         RigidBody* PartBody(const RigidBody& body, std::size_t index);
         const std::vector<AABB>& PartBounds(const RigidBody& body);
+        void PartsNear(const RigidBody& body, const AABB& box, std::vector<std::size_t>& parts);
     }
 
     class RigidBody {
@@ -175,6 +176,7 @@ namespace PhysicsEngine {
         friend class World;
         friend RigidBody* Detail::PartBody(const RigidBody& body, std::size_t index);
         friend const std::vector<AABB>& Detail::PartBounds(const RigidBody& body);
+        friend void Detail::PartsNear(const RigidBody& body, const AABB& box, std::vector<std::size_t>& parts);
 
         void Integrate(float deltaTime, const SimulationConfig& config);
 
@@ -202,6 +204,11 @@ namespace PhysicsEngine {
         // Stand-ins for the parts of a Compound, posed on demand.
         std::vector<std::unique_ptr<RigidBody>> parts;
         mutable std::vector<AABB> partBounds;
+        mutable AABB partsBounds; // around all of them
+        // Parts by the left edge of their bounds, and the rightmost edge of
+        // the parts up to each (see Detail::PartsNear).
+        mutable std::vector<std::size_t> partOrder;
+        mutable std::vector<float> partReach;
         mutable Vector2 partBoundsPosition;
         mutable float partBoundsOrientation = 0;
         float dynamicMass = 0; // mass to return to after SetStatic(true)

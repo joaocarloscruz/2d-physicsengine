@@ -17,5 +17,8 @@ CollisionManifold CheckParts(RigidBody* a, std::size_t partA, RigidBody* b, std:
 double Support(const RigidBody& body, const Vector2& direction);
 // Bounds of each part at the body's current pose. Kept while the body stays.
 const std::vector<AABB>& PartBounds(const RigidBody& body);
+// The parts whose bounds overlap the box, in ascending order. Long terrain
+// costs a binary search and not a scan of all its parts.
+void PartsNear(const RigidBody& body, const AABB& box, std::vector<std::size_t>& parts);
 }
 }

@@ -116,16 +116,22 @@ namespace {
             pieces.push_back({index, 0, 0});
             return;
         }
-        const auto& boundsA = Detail::PartBounds(*pair.first);
-        const auto& boundsB = Detail::PartBounds(*pair.second);
-        for (std::size_t i = 0; i < boundsA.size(); ++i) {
-            AABB grown = boundsA[i];
+        // Each part of the body with fewer looks its neighbours up in the other.
+        const bool swap = pair.first->GetPartCount() > pair.second->GetPartCount();
+        const RigidBody& few = swap ? *pair.second : *pair.first;
+        const RigidBody& many = swap ? *pair.first : *pair.second;
+        const std::size_t start = pieces.size();
+        thread_local std::vector<std::size_t> near;
+        for (std::size_t i = 0; i < few.GetPartCount(); ++i) {
+            AABB grown = Detail::PartBounds(few)[i];
             grown.min = grown.min - Vector2{margin, margin};
             grown.max = grown.max + Vector2{margin, margin};
-            for (std::size_t j = 0; j < boundsB.size(); ++j)
-                if (grown.IsOverlapping(boundsB[j]))
-                    pieces.push_back({index, static_cast<std::uint16_t>(i), static_cast<std::uint16_t>(j)});
+            Detail::PartsNear(many, grown, near);
+            for (const std::size_t j : near)
+                pieces.push_back({index, static_cast<std::uint16_t>(swap ? j : i), static_cast<std::uint16_t>(swap ? i : j)});
         }
+        if (swap) std::sort(pieces.begin() + static_cast<std::ptrdiff_t>(start), pieces.end(),
+            [](const Piece& a, const Piece& b) { return a.a != b.a ? a.a < b.a : a.b < b.b; });
     }
     CollisionManifold CheckPiece(const CollisionPair& pair, const Piece& piece, float margin) {
         if (pair.first->IsStatic() && pair.second->IsStatic()) return {};
@@ -2776,6 +2782,7 @@ void World::sweepLegacyCorrections(const Island& island, const std::vector<Vecto
     const float touchTolerance = std::max(0.25f * simulationConfig.penetrationSlop, 1e-6f);
     const double target = 0.5 * touchTolerance, tolerance = 0.25 * touchTolerance;
     std::vector<std::pair<const RigidBody*, std::size_t>> touching; // static parts
+    std::vector<std::size_t> nearParts;
     for (std::size_t n = 0; n < island.bodies.size(); ++n) {
         RigidBody& body = *island.bodies[n];
         const Vector2 correction = body.position - fromPositions[n];
@@ -2810,11 +2817,10 @@ void World::sweepLegacyCorrections(const Island& island, const std::vector<Vecto
             const RigidBody* other = bodies[j].get();
             const AABB whole = other->GetAABB();
             if (whole.max.x < lowX || whole.min.x > highX || whole.max.y < lowY || whole.min.y > highY) continue;
-            for (std::size_t part = 0; part < other->GetPartCount(); ++part)
+            Detail::PartsNear(*other, {{float(lowX), float(lowY)}, {float(highX), float(highY)}}, nearParts);
+            for (const std::size_t part : nearParts)
             for (const Detail::CcdProxy& proxy : parts) {
             if (std::find(touching.begin(), touching.end(), std::make_pair(other, part)) != touching.end()) continue;
-            const AABB box = other->IsCompound() ? Detail::PartBounds(*other)[part] : whole;
-            if (box.max.x < lowX || box.min.x > highX || box.max.y < lowY || box.min.y > highY) continue;
             if (!pairCollides({bodies[j], bodies[bodyIndex(&body)]})) continue;
             Detail::CcdProxy wall;
             if (!Detail::MakePartProxy(*other->shape, part, wall)) continue;
