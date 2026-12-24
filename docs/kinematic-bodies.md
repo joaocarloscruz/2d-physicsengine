@@ -33,8 +33,16 @@ and joints. `SetKinematic(true)` on a body that was built as dynamic throws
 To reach a target pose, set the velocity to `(target - position) / dt`.
 `SetPosition` teleports: riders are left behind.
 
-A static body with a velocity but without the flag does not move. Contacts still
-see the velocity, which makes it a conveyor belt.
+For a conveyor belt, `SetSurfaceSpeed(speed)` drives what touches a body along its
+surface, clockwise around it, so a positive speed moves what lies on top towards +x. It
+works on any body, moving or not. (A static body with a velocity but without the
+kinematic flag does the same in one fixed direction.)
+
+`SetStatic` changes a body's kind later: `SetStatic(false)` lets a platform fall once it
+was stepped on, and `SetStatic(true)` freezes a dynamic body where it is.
+
+For a player, see [`CharacterController`](making-a-game.md#the-player). It is a kinematic
+body that comes with walking, jumping, steps and slopes.
 
 With the legacy step order (`enableSpeculativeContacts = false`), stacked bodies
 that have CCD on can creep over each other under a sideways load, on a platform or

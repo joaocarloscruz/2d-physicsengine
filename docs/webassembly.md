@@ -1092,6 +1092,27 @@ Supply the field argument on every `step` call; zero fields give free motion.
 The object is independent of `Engine` and owns no borrowed handles. See
 [the physical scope, units and numerical limits](electromagnetic-particles.md).
 
+## Game features
+
+[Making a game](making-a-game.md) explains what these are for; the guides linked there
+hold for JavaScript too. Factories return handles, and each handle is deleted once.
+
+| Area | JavaScript |
+| --- | --- |
+| Shapes | `PointList` (`add`, `clear`, `size`, `getPoint`), `createPolygon(points)`, `createConcave(points, recenter)`, `createTerrain(points, thickness, closed)`, `CompoundBuilder` (`add(shape, position, angle)`, `size`, `build(recenter)`), and on the result `getArea`, `getPartCount`, `getOffset` |
+| Character | `defaultCharacterSettings()`, `createCharacter(engine, position, settings)`. The methods are the native ones, without `setFilter`. `saveState()` and `restoreState(state)` go with the engine's |
+| Forces | `addPointGravity(engine, center, radius, surfaceGravity, range)`, `addBuoyancy(engine, lower, upper, density, gravity, linearDrag, angularDrag)`, `addWind(engine, velocity, airDensity, dragCoefficient)`, `addWindZone(..., lower, upper)`. Each returns a handle to change it later. Deleting the handle does not remove the force |
+| Explosions | `explode(engine, center, radius, impulse, blockedByStatics)` returns an owned list with `size()`, `getBody(i)`, `getDistance(i)` and `getImpulse(i)` |
+| Joints | `createGearJoint`, `createPulleyJoint`, `createMotorJoint`; `getReactionForce`, `getReactionTorque` and `setBreakLimits` on every joint; `engine.takeBrokenJoints()` |
+| Rewind | `saveState(engine)` returns a handle for `restoreState(engine, state)` |
+| Bodies | `setStatic`, `sleep`, `setGravityScale`, `setLinearDamping`, `setAngularDamping`, `setSurfaceSpeed`, `setOneWay`, `setIgnoresOneWay`, `setCollisionGroup`, `applyForceAt`, `applyImpulseAt`, `applyAngularImpulse`, `getWorldPoint`, `getLocalPoint`, `getInterpolatedPosition(alpha)`, `getInterpolatedOrientation(alpha)`, `getAABB` |
+| Contacts | `engine.getContacts()` or `getContacts(body)`: what touches now, as an owned event list. `engine.ignoreCollision(a, b, ignore)` |
+
+JavaScript arrays cannot be passed as points; fill a `PointList`. Not available, because
+they would call JavaScript during a step: `setBeforeStep`, `setContactFilter`,
+`setPreSolve` and `DebugDraw`. Step with `engine.stepFixed()` in a loop of your own when
+something must happen before each step.
+
 ## Collision events
 
 `ICollisionListener` subclasses cannot be written in JavaScript, and a step never
@@ -1126,7 +1147,9 @@ A `CollisionEventList` has `size()`, `getEvent(index)`, `overflowed()` and
 (`physics.CollisionPhase.Begin`, `.Persist` or `.End`), `bodyAId` and `bodyBId`
 (`BigInt`, `bodyAId` is the lower id), `normal`, `penetration`, `contactCount`
 (0, 1 or 2), `point0` and `point1` (the contact points; only the first
-`contactCount` are meaningful) and `sensor`. An out-of-range index throws.
+`contactCount` are meaningful), `sensor`, `partA` and `partB` (which part of a
+[compound](compound-shapes.md) touches), `approachSpeed` (m/s) and `impulse` (N s, the
+whole step's). An out-of-range index throws.
 
 **Ownership.** The list returned by `getCollisionEvents()` and
 `takeCollisionEvents()` is a new native object and the caller must call `delete()`

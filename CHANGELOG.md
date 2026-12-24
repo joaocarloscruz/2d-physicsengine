@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.3.0
+
+Everything a 2D game usually needs from its physics. Existing code compiles unchanged.
+Start with [making a game](docs/making-a-game.md).
+
+- `CharacterController`: walks, jumps (with coyote time, jump buffering and air jumps),
+  climbs steps and slopes, rides moving platforms, drops through one-way ones and
+  pushes crates.
+- `Compound` shapes: several convex shapes in one body, concave outlines
+  (`FromOutline`) and level ground from a line of points (`Terrain`), over which bodies
+  slide without catching. A body pays only for the parts near it. See
+  [compound shapes](docs/compound-shapes.md).
+- Forces: `Buoyancy`, `Wind`, `PointGravity`, and `Explode`. Per body: gravity scale,
+  linear and angular damping, forces and impulses at a world point.
+- Joints: `GearJoint`, `PulleyJoint`, `MotorJoint`. Every joint reports its load and can
+  break (`setBreakLimits`, `onJointBreak`).
+- Contacts: one-way platforms, conveyor belts (`SetSurfaceSpeed`), collision groups,
+  `World::setContactFilter`, `World::setPreSolve`, `World::getContacts`. Events carry
+  `approachSpeed`, `impulse` and the parts that touched.
+- Queries: `QueryShape`, `QueryAABB`, `ShapeCastAll` and `ShapeCastNearest` for any shape,
+  `ClosestPoint`, `Overlaps`. `QueryFilter` can ignore a body, skip sensors or call a
+  function.
+- `World::saveState` and `restoreState` rewind a world exactly, solver memory included.
+- `Engine::setBeforeStep`, `Engine::getWorld`, interpolated poses, `RigidBody::SetStatic`
+  and `Sleep`, and `DebugDraw` for drawing the physics with your own renderer.
+- WebAssembly has all of it except the callbacks that would run during a step. See
+  [game features](docs/webassembly.md#game-features).
+- The web playground opens on Goat Run, a small platform game, and has four new scenes.
+- New example `small_game`.
+
+Changed behaviour:
+
+- A static sensor now reports kinematic bodies that enter it. It used to ignore them
+  like other static bodies.
+- Exported JSON can contain the new shape type `compound`.
+- A step costs 3 to 5% more than in 1.2.0 for scenes that use none of this.
+
 ## 1.2.0
 
 Existing code compiles unchanged, but scenes move differently: jointed swings and

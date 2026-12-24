@@ -2,7 +2,7 @@
 
 `PeriodicMacGrid` projects double-precision periodic face velocities onto a
 discretely divergence-free field. It is an independent component with native and
-[owned JavaScript interfaces](webassembly.md#owned-periodic-mac-projection-grids): no
+[owned JavaScript interfaces](webassembly.md#owned-periodic-mac-grids): no
 advection, obstacles, free surfaces, or World/SPH
 coupling. It does not resolve the outstanding SPH #44 validation failures.
 Constant-viscosity backward-Euler [diffusion](periodic-mac-diffusion.md) is a

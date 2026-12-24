@@ -238,5 +238,5 @@ offcenter unequal dynamic bodies, momentum/angular momentum, elastic energy,
 warm-started actual World impacts, extreme mass scales, duplicate features and
 genuine derived angular overflow are checked independently. Absolute-margin
 assertions disable Catch's default relative epsilon. Relative impulse/energy
-checks retain explicit relative tolerances. See the [before/after benchmark](rigid-contact-benchmark.md#coupled-normal-solve-beforeafter-85)
+checks retain explicit relative tolerances. See the [before/after benchmark](rigid-contact-benchmark.md#coupled-normal-solve-beforeafter-85-historical)
 for remaining stack drift and incline regressions.

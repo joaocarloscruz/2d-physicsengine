@@ -11,10 +11,15 @@ implementation headers are internal interfaces without compatibility guarantees.
 The supported joints are `DistanceJoint` (with optional spring and length
 range), `RevoluteJoint` and `PrismaticJoint` ([joints and sleeping](joints-and-sleeping.md),
 [prismatic joints](prismatic-joints.md)), and `MouseJoint`, `WeldJoint` and
-`WheelJoint` ([mouse, weld and wheel joints](joints-mouse-weld-wheel.md)). Bodies
+`WheelJoint`, `GearJoint`, `PulleyJoint` and `MotorJoint`
+([mouse, weld, wheel, gear, pulley and motor joints](joints-mouse-weld-wheel.md)). Bodies
 can be [sensors](sensors.md) and carry opaque user data. Static bodies can be
 [kinematic](kinematic-bodies.md): moved by their velocity. `SetFixedRotation(true)`
 keeps a dynamic body from turning.
+
+For games there are also `CharacterController`, the `Buoyancy`, `Wind` and `PointGravity`
+forces, `Explode`, `DebugDraw`, `World::saveState` and the contact callbacks.
+[Making a game](making-a-game.md) shows where each belongs.
 
 The native `ChargedParticle`, `UniformElectromagneticField` and `Vector2d` types
 support [prescribed-field electromagnetic particle motion](electromagnetic-particles.md).
@@ -56,8 +61,9 @@ Poisson solve](periodic-electrostatic-grids.md), with prescribed charge, explici
 roundoff-only neutrality correction, copied snapshots, stored Gauss/energy audits
 and bounded transactional work. It advances no clock and has no particle coupling.
 
-Shapes are `Circle`, strictly convex `Polygon` and [`Capsule`](capsules.md), a
-rounded centered spine. Capsules collide with every shape, support queries and
+Shapes are `Circle`, strictly convex `Polygon`, [`Capsule`](capsules.md), a
+rounded centered spine, and [`Compound`](compound-shapes.md), several of the others
+joined into one, for concave outlines and terrain. Capsules collide with every shape, support queries and
 take part in continuous collision like the other shapes.
 
 See [native spatial queries](spatial-queries.md) for boundary/inside semantics,
@@ -162,7 +168,7 @@ changes require explicitly waking affected bodies.
 
 ## Versioning
 
-The CMake package version is 1.2.0 and follows semantic versioning for the
+The CMake package version is 1.3.0 and follows semantic versioning for the
 documented source API: minor releases add API, patch releases fix behaviour, and
 only a major release removes or changes documented API. Numerical results may
 change in minor releases when the solver improves; the [changelog](../CHANGELOG.md)

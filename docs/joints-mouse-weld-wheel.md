@@ -199,3 +199,39 @@ Additive options; by default the joint is rigid.
 
 Switching between rigid and soft modes drops the other mode's accumulated
 impulse at the next step.
+
+## Gear, pulley and motor joints
+
+```cpp
+// Two wheels, each on its own RevoluteJoint, in mesh.
+world.addJoint(std::make_shared<GearJoint>(small, large, largeRadius / smallRadius));
+// A rope over two fixed pulleys.
+world.addJoint(std::make_shared<PulleyJoint>(bucket, weight, Vector2{-2, 8}, Vector2{2, 8}));
+// Holds B at an offset from A, with limited strength.
+auto motor = std::make_shared<MotorJoint>(floor, lift, 500.0f, 200.0f);
+motor->setLinearOffset({0, 3});
+```
+
+- `GearJoint(a, b, ratio)` keeps `turn(A) + ratio * turn(B) = 0`. The ratio is
+  radius(B) / radius(A) for outer gears, which turn opposite ways. A negative ratio is a
+  belt or a chain. It acts on rotation only, so each wheel needs its own axle.
+- `PulleyJoint` keeps length(A) + ratio * length(B) from growing past its value at
+  construction. The rope pulls and never pushes. A ratio of 2 is a block and tackle.
+  `getTension()` is the force on A.
+- `MotorJoint` moves B towards an offset and angle relative to A, with at most
+  `maxForce` and `maxTorque`, so it can be blocked. With `correction` 0 it has no target
+  and only resists motion, as floor friction does in a top-down game.
+
+## Loads and breaking
+
+Every joint reports what it carried in the last step with `getReactionForce()` (N) and
+`getReactionTorque()` (N m). `setBreakLimits(maxForce, maxTorque)` removes the joint once
+a step passes either limit, and `ICollisionListener::onJointBreak` receives the joint
+and its load. Limits are checked per step, so a hard hit counts as its impulse divided
+by the step.
+
+In JavaScript the factories are `createGearJoint(a, b, ratio)`, `createPulleyJoint(a, b,
+groundA, groundB, anchorA, anchorB, ratio)` and `createMotorJoint(a, b, maxForce,
+maxTorque, correction)`. `engine.takeBrokenJoints()` returns the joints broken since the
+last call, as an owned list with `size()`, `getJoint(i)`, `getForce(i)` and
+`getTorque(i)`.

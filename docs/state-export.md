@@ -22,3 +22,9 @@ backlogs or random-number-generator state. To replay the included experiment, ru
 `replay_experiment` again; its initial scene, forces and fixed timestep are defined
 in `examples/replay_experiment.cpp`. The replay CTest checks that two fresh processes
 produce identical JSON and CSV. Cross-compiler bitwise equality is not guaranteed.
+
+A [compound](compound-shapes.md) body has the shape `{"type":"compound","parts":[...]}`.
+Each part is a shape with its own position and angle in the body's frame.
+
+To rewind or roll back in memory, use `World::saveState()` and `restoreState()`, which
+keep the solver's state as well. See [making a game](making-a-game.md#saving-rewinding-netcode).

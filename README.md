@@ -1,15 +1,18 @@
 # 2D Physics Engine
 
 A C++17 library for 2D physics, built natively and as WebAssembly. Its core is a
-rigid-body engine with circles, convex polygons and capsules, contacts, joints,
-sensors, sleeping and spatial queries. Beside it are SPH fluids, particles,
+rigid-body engine with circles, polygons, capsules, concave shapes and terrain,
+contacts, joints, sensors, sleeping, spatial queries and a ready-made character
+controller. Beside it are SPH fluids, particles,
 mass-spring soft bodies and standalone models for heat, gravity, waves, flow,
-gas dynamics and electromagnetism. Use it to simulate game-style rigid bodies, or
+gas dynamics and electromagnetism. Use it to [make a game](docs/making-a-game.md), or
 to run small, documented numerical models that tests check against analytical
 or independent references. It is released under the [MIT License](LICENSE).
 
 The native library has no third-party runtime dependency beyond the C++ runtime.
 Catch2 is vendored for the tests. The separate visualizer uses SFML.
+
+![Goat Run, a small platform game in the web playground: a goat swims between floating log rafts chained to the bottom of a lake, with mountains behind](docs/images/goat-run.png)
 
 ![The web playground in its dark theme: three pendulums swinging in step with their exact solutions, beside a table of predicted and measured periods and an energy chart](docs/images/web-playground.png)
 
@@ -25,19 +28,21 @@ These are captures of scenes 3, 5, 9 and 10 of the native [SFML visualizer](visu
 
 ### Rigid bodies
 
-- Shapes: circles, convex polygons and [capsules](docs/capsules.md). Bodies copy their shapes. ([getting started](docs/getting-started.md))
+- Shapes: circles, convex polygons, [capsules](docs/capsules.md), and [compounds](docs/compound-shapes.md) of them for concave outlines and long terrain. Bodies copy their shapes. ([getting started](docs/getting-started.md))
 - Contacts: multi-point manifolds, speculative contacts, friction and restitution, and a
   [substepped soft contact solver](docs/contact-solver.md#substepped-soft-contacts). ([manifolds](docs/contact-manifolds.md))
 - [Continuous collision detection](docs/collision-lifecycle-and-ccd.md) for every shape pair, including rotation.
-- [Kinematic bodies](docs/kinematic-bodies.md): moving platforms that carry and push, characters that stay upright, and floors built from tiles.
+- [Character controller](docs/making-a-game.md#the-player): walks, jumps, climbs steps and slopes, rides platforms and pushes crates.
+- [Kinematic bodies](docs/kinematic-bodies.md): moving platforms that carry and push, conveyor belts, bodies that stay upright, and floors built from tiles.
+- [Forces](docs/making-a-game.md#forces): gravity, planets, buoyancy, wind, damping and explosions.
 - [Sensors and user data](docs/sensors.md): overlap events without contact forces, and an opaque value per body.
-- [Collision filtering](docs/collision-filtering.md) with a category and mask per body.
-- Joints: [distance (spring and length range), revolute (motor and limits), prismatic](docs/joints-and-sleeping.md), [mouse, weld and wheel](docs/joints-mouse-weld-wheel.md).
+- [Collision filtering](docs/collision-filtering.md) by category, group or your own function, and one-way platforms.
+- Joints: [distance (spring and length range), revolute (motor and limits), prismatic](docs/joints-and-sleeping.md), [mouse, weld, wheel, gear, pulley and motor](docs/joints-mouse-weld-wheel.md). All report their load and can break.
 - [Islands and optional sleeping](docs/joints-and-sleeping.md).
-- [Spatial queries](docs/spatial-queries.md): point, ray, circle overlap and circle sweep.
-- [Collision events](docs/collision-lifecycle-and-ccd.md): begin, persist and end, delivered after each step.
+- [Spatial queries](docs/spatial-queries.md): point, ray, box, any shape, and moving shapes.
+- [Collision events](docs/collision-lifecycle-and-ccd.md): begin, persist and end, with how hard the bodies hit.
 - [Fixed timestep](docs/fixed-timestep.md), [simulation configuration](docs/simulation-configuration.md) and [per-step statistics](docs/simulation-statistics.md).
-- [JSON and CSV export and replay](docs/state-export.md).
+- [Save and rewind](docs/making-a-game.md#saving-rewinding-netcode) in memory, [JSON and CSV export](docs/state-export.md), and debug drawing with your own renderer.
 
 ### Fluids
 
@@ -62,7 +67,7 @@ Each module owns its state and is documented with its limits.
 ### WebAssembly
 
 - The [JavaScript API](docs/webassembly.md) covers rigid bodies, particles, soft bodies, thermal networks, charged particles, gravity, membrane and elastic waves, periodic projection and viscosity, complete periodic incompressible flow, scalar transport, ideal-gas flow (first order, or second order on request), electrostatics and lossless or Ohmic Maxwell fields. Spatial queries return owned results. Collision events are read from a bounded buffer after each step. The SPH solvers and rigid-fluid coupling need the native API.
-- The [web playground](docs/web-playground.md) runs in a browser: eleven scenes to play with, and six labs that
+- The [web playground](docs/web-playground.md) runs in a browser: a small platform game, fifteen scenes to play with, and six labs that
   check the engine live against exact solutions.
 - The build and the JavaScript API are in [WebAssembly](docs/webassembly.md). The module targets Emscripten 6.0.3 and its [exception boundary](docs/wasm-exception-boundary.md) is documented.
 
@@ -135,6 +140,7 @@ The benchmarks need tests enabled. Programs marked "CTest" run in the smoke chec
 | Program | What it does |
 |---------|--------------|
 | `getting_started` | The getting-started scene: box stack, sensor, pendulum, sleeping and a ray cast. Exits nonzero if it misbehaves. CTest. |
+| `small_game` | A platform level with terrain, a character, a moving platform, coins and spikes, played by a script at three frame rates. See [making a game](docs/making-a-game.md). CTest. |
 | `platformer_character` | A box character with a sensor foot: jumps only when grounded, cannot double-jump, collects a one-time pickup. See the [cookbook](docs/cookbook.md). CTest. |
 | `ragdoll` | A capsule ragdoll on limited revolute joints falling down stairs and going to sleep. Checks limits and joint separation. CTest. |
 | `vehicle` | A car on suspended, motorized wheel joints over bumps and a ramp, then braking. Checks travel limits and chassis clearance. CTest. |
@@ -164,16 +170,18 @@ The benchmarks need tests enabled. Programs marked "CTest" run in the smoke chec
 **Rigid bodies**
 
 - [Getting started with rigid bodies](docs/getting-started.md)
+- [Making a game](docs/making-a-game.md)
+- [Compound shapes and terrain](docs/compound-shapes.md)
 - [Polygon centroids and rigid-body setup](docs/polygon-centering.md)
 - [Capsule geometry, contacts, queries and CCD support](docs/capsules.md)
 - [Collision events and continuous detection](docs/collision-lifecycle-and-ccd.md)
 - [Collision filtering](docs/collision-filtering.md)
 - [Kinematic bodies and tiled floors](docs/kinematic-bodies.md)
 - [Sensors and user data](docs/sensors.md)
-- [Native and JavaScript point, ray, circle overlap and circle sweep queries](docs/spatial-queries.md)
+- [Native and JavaScript spatial queries](docs/spatial-queries.md)
 - [Joints, islands and sleeping](docs/joints-and-sleeping.md)
 - [Prismatic joints](docs/prismatic-joints.md)
-- [Mouse, weld and wheel joints, and distance springs](docs/joints-mouse-weld-wheel.md)
+- [Mouse, weld, wheel, gear, pulley and motor joints, springs and breaking](docs/joints-mouse-weld-wheel.md)
 - [Constraint-based contact solver](docs/contact-solver.md)
 - [Multi-point contact manifolds](docs/contact-manifolds.md)
 - [Polygon manifold geometry and scale limits](docs/polygon-manifold-numerics.md)

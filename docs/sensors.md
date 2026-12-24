@@ -12,7 +12,7 @@ push it. The rules follow Box2D where that makes sense:
 | --- | --- |
 | Sensor and non-sensor overlap | Begin on the first step they overlap, Persist each step after, End on the first step they do not. |
 | Sensor and sensor | No events, whether static or dynamic. |
-| Static sensor and static body | No events. Static pairs are never tested. |
+| Static sensor and static body | No events, unless the body is [kinematic](kinematic-bodies.md): a lift or a `CharacterController` that enters a sensor is reported. |
 | Static sensor moved with `SetPosition` | Works as a kinematic trigger. Overlaps are tested at its new position. |
 | Dynamic sensor | Integrates forces and gravity like any body, so it falls through everything and reports what it passes. |
 | Collision filtering | Applies. A sensor reports a body only when the category and mask bits let the two collide. Jointed pairs that do not collide report nothing. |

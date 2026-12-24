@@ -1,8 +1,8 @@
 # Native point, circle overlap and finite sweep queries
 
 Include `physics/physics.h` (or `physics/core/spatial_queries.h`) and link the
-installed `PhysicsEngine::Engine` target. Queries support circles and strictly
-convex polygons without requiring narrow-phase headers.
+installed `PhysicsEngine::Engine` target. Queries support every shape without
+requiring narrow-phase headers.
 
 Every scene query below accepts either `World` or `Engine`. The overloads use
 the same scans and return the same retained bodies and copied geometry; no
@@ -160,9 +160,33 @@ O(body count × target vertices), without an implicit vertex or result limit.
 They neither advance the
 simulation nor rely on possibly stale broad-phase pairs. Simulation objects
 remain unsynchronized; do not mutate a World concurrently with queries.
-They do not enable circle CCD in `World::step`, and support neither rotating
-circle paths nor polygon shape casts. Accelerated shape casts are separate
-future work.
+They do not enable circle CCD in `World::step`, and moving shapes keep their angle.
+
+## Shapes, boxes and the nearest point
+
+```cpp
+// What does the sword hit? Any shape at a pose, including a Compound.
+auto struck = QueryShape(world, Capsule(0.6f, 0.15f), hand, angle);
+// Does the crate fit through there? A shape moved along a straight path.
+QueryFilter others;
+others.ignore = crate.get();
+auto blocked = ShapeCastNearest(world, *crate->shape, crate->position, crate->orientation, {5, 0}, others);
+if (blocked) stopAt(blocked->hit.position);
+// What is on screen? Bounding boxes only.
+auto visible = QueryAABB(world, cameraLow, cameraHigh);
+// Where to aim, and how far that is.
+Vector2 target = ClosestPoint(*enemy, muzzle);
+```
+
+`ShapeCastAll` sorts like the ray queries. A shape that overlaps its target at the start
+hits at fraction 0 with a zero normal. Hits are found iteratively, within 1e-5 of the
+shapes' size. `ShapeCast` and `Overlaps` do the same for one body or two shapes.
+
+`QueryFilter` has three more fields, for every query: `ignore` leaves out one body,
+usually the one that asks. `includeSensors = false` skips sensors. `accept` is a
+function that decides for each body.
+
+A [compound](compound-shapes.md) answers for the union of its parts.
 
 ## JavaScript queries and result ownership
 
@@ -204,3 +228,9 @@ JavaScript body handles. A handle returned by `getBody` independently retains
 that body after collection deletion and must itself be deleted. No borrowed
 native arrays or live memory views are exposed. Result classes are created by
 the query functions, not constructed directly.
+
+`queryAABB(engine, lower, upper, filter?)`, `queryShape(engine, shape, position, angle,
+filter?, ignoredBody?)`, `shapeCastAll` and `shapeCastNearest(engine, shape, start,
+angle, translation, filter?, ignoredBody?)` follow the same rules.
+`rayCastNearest(engine, start, end, filter, ignoredBody)` leaves one body out, and
+`closestPoint(body, point)` returns a plain point.

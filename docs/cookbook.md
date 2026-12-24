@@ -1,16 +1,35 @@
 # Rigid-body cookbook
 
-Five short, headless programs for common game patterns. Each one prints what
+Six short, headless programs for common game patterns. Each one prints what
 happened, checks its own behaviour and exits nonzero if the engine stops doing
 what the page says. CTest runs them as `<name>_smoke`. They build with the other
 examples (`PHYSICS_BUILD_EXAMPLES`, on by default). For the basics they assume,
 read [getting started](getting-started.md) first.
 
-All five use the default configuration except where noted.
+All six use the default configuration except where noted.
+
+## small_game
+
+[`examples/small_game.cpp`](../examples/small_game.cpp)
+
+A whole platform level without a window: terrain, a `CharacterController`, a moving
+platform, coins, spikes, a goal and a loop that takes any frame rate. A script presses
+the buttons. [Making a game](making-a-game.md) explains the parts.
+
+Key calls: `Compound::Terrain`, `Engine::setBeforeStep` for the platform and the
+player, `Engine::advance`, sensors with `SetUserData`, and `GetInterpolatedPosition` for
+drawing. The listener only takes notes, and the game removes coins after the steps.
+
+Checks: at 30, 60 and 144 frames per second the player rides the platform across the
+gap and reaches the goal with all three coins.
 
 ## platformer_character
 
 [`examples/platformer_character.cpp`](../examples/platformer_character.cpp)
+
+How to build a character from an ordinary dynamic body, for when you want its motion to
+come from forces. For most platformers `CharacterController` in the example above is
+less work and handles steps, slopes and moving platforms.
 
 A box character on a floor and a raised platform. A sensor "foot" tells the
 game when it is grounded, so jumping is allowed only on the ground. Horizontal

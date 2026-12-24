@@ -1,7 +1,7 @@
 # Web playground
 
 `examples/web-playground/` is a static page that runs the WebAssembly build in a
-browser: eleven scenes, six labs that compare the engine with exact solutions, mouse
+browser: a small platform game, fifteen scenes, six labs that compare the engine with exact solutions, mouse
 dragging, spawning, slow motion and live energy readings. It has no bundler,
 framework or npm dependency. See [WebAssembly](webassembly.md) for the
 module itself.
@@ -20,7 +20,7 @@ python -m http.server 8000
 ```
 
 Open <http://localhost:8000/playground.html>. The build copies `playground.html`,
-`playground.js`, `renderer.js`, `scenes.js`, `labs.js`, the typeface and the two tests next to `physics_engine.js`, and
+`playground.js`, `renderer.js`, `scenes.js`, `labs.js`, `toys.js`, `game.js`, `game-art.js`, the typeface and the two tests next to `physics_engine.js`, and
 refreshes them whenever the sources change, without relinking the module. If the
 module cannot be loaded the page shows a message instead of a blank canvas.
 
@@ -33,7 +33,7 @@ module cannot be loaded the page shows a message instead of a blank canvas.
 node build-wasm/wasm/scenes-test.cjs
 ```
 
-For each of the seventeen scenes it builds the scene, runs 600 fixed steps and asserts
+For each of the twenty-two scenes it builds the scene, runs 600 fixed steps and asserts
 that nothing throws, every pose and joint anchor is finite, no dynamic body leaves
 the arena, and the Tower and Pyramid top bodies end within 5 cm of where they
 started. It also drives spawning, picking, dragging with a `MouseJoint` (the joint
@@ -43,13 +43,16 @@ native heap, the live test-probe objects and the retained JavaScript values
 (`count_emval_handles`) are unchanged after repeating all scenes. Body and joint
 counts must be the same on every repeat.
 
-Four tests go further:
+Six tests go further:
 
 - **Labs:** every row of every lab is within a set tolerance of its closed form, the
   predicted poses stay within 10 cm of the bodies, no lab gains energy, and the
   closed forms themselves match known values.
 - **Galton board:** the piles form one centred bell.
-
+- **Goat Run:** a script that presses the same buttons as a player finishes the level
+  without falling, with every rule of the game exercised on the way.
+- **New toys:** light things float and heavy ones sink, the moons keep their orbits, the
+  gears stay in mesh, the bucket tips the pulley, and the charges break the joints.
 - **Car and sensors:** with no throttle the car does not roll (the idle brake holds
   it), with full throttle the rear motor drives it forward over the bumps into the
   goal, the engine's sensor Begin event counts one entry, staying inside does not
@@ -70,7 +73,7 @@ not otherwise depend on, and works with any WebAssembly build:
 node build-wasm/wasm/browser-test.cjs [screenshot-directory]
 ```
 
-It loads all seventeen scenes and checks that each one runs, draws and logs no error,
+It loads all twenty-two scenes and checks that each one runs, draws and logs no error,
 that no panel covers another or leaves the window (desktop, tablet, and a phone in
 both orientations), and that the mouse, the keys, a two-finger pinch, slow motion, the
 lab table and the car's drive buttons work. Set `PLAYWRIGHT_CHANNEL=chrome` to use an installed Chrome.
@@ -85,15 +88,16 @@ lab table and the car's drive buttons work. Set `PLAYWRIGHT_CHANNEL=chrome` to u
 | Two fingers | Pinch to zoom, move together to pan; lets go of a dragged body |
 | Arrow keys | Pan (in the car scene Left/Right drive instead; `Shift` + arrows pan) |
 | `Left`/`Right` or `A`/`D` | Car scene: drive left or right with the rear-wheel motor; the on-screen arrow buttons do the same |
+| Goat Run | `Left`/`Right` or `A`/`D` run, `Space`, `Up` or `W` jumps (hold for higher), `Down` or `S` drops through a one-way platform. On-screen buttons on touch |
 | `1` to `9`, `0` | Load scene 1 to 9, or scene 10 with `0`, and reset the camera |
 | `R` | Rebuild the current scene |
-| `Space`, `N` | Pause or resume; single-step (pauses first) |
+| `P`, `N` | Pause or resume (`Space` too, outside the game); single-step (pauses first) |
 | `C`, `B`, `K` | Drop a circle, box or capsule at the cursor |
 | `S` | Next speed: real time, a half, a quarter, a tenth |
 | `V`, `T` | Show velocity arrows (0.15 m long for each m/s); show trails |
 | `Tab`, `H` | Show or hide the readings; show the help. Once a control has the focus, `Tab` moves the focus as usual |
 
-The toolbar and scene list do the same. The Galton board opens first and has no key. The numbered scenes are the ones in the native
+The toolbar and scene list do the same. Goat Run opens first and has no key, like the toys and the labs. The numbered scenes are the ones in the native
 visualizer (`visualization/scenes.cpp`): Playground, Tower, Pyramid, Dominoes,
 Chain and pendulum, Capsules and ramps, Seesaw and mass ratio, Machines, Car and
 sensors, Joints gallery.
@@ -110,6 +114,17 @@ height (potential, from the floor) and distance springs, the mass, speed and spi
 the last body you grabbed, body and joint counts, a smoothed wall-clock cost of one
 fixed step, and the frame rate. Energy in welds and wheel suspensions is not counted.
 On a narrow window the Readings button opens them next to the simulation.
+
+## Goat Run
+
+`game.js` holds the level and its rules, `game-art.js` the drawing. It uses the engine's
+public JavaScript API only: `createTerrain` for the hills, `createCharacter` for the
+goat, kinematic platforms, a one-way bridge, a springboard, buoyancy in the water and sensors
+for what can be collected. A fall puts the goat back at the last flag. Read it as an
+example of a whole game.
+
+`toys.js` has four scenes for the rest: Harbour (buoyancy), Small worlds (point
+gravity), Gears and pulleys, and Demolition (explosions and breaking joints).
 
 ## Labs
 
