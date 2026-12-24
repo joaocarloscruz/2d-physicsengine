@@ -27,6 +27,7 @@ namespace PhysicsEngine {
         Vector2 velocity; // linear velocity
         float angularVelocity;
 
+        // Pose at the start of the last step.
         Vector2 previousPosition;
         float previousOrientation;
 
@@ -73,6 +74,11 @@ namespace PhysicsEngine {
         Vector2 GetLocalPoint(const Vector2& worldPoint) const;
         Vector2 GetWorldVector(const Vector2& localVector) const;
         Vector2 GetLocalVector(const Vector2& worldVector) const;
+        // The pose between the last two steps, for drawing at a frame rate
+        // that differs from the step rate: pass
+        // FixedStepResult::interpolationAlpha.
+        Vector2 GetInterpolatedPosition(double alpha) const;
+        float GetInterpolatedOrientation(double alpha) const;
         Vector2 GetForce() const;
         float GetTorque() const;
         Vector2 GetAcceleration() const;

@@ -1,4 +1,5 @@
 #include "time_of_impact.h"
+#include "physics/core/compound_shape.h"
 #include "physics/core/shape.h"
 #include <algorithm>
 #include <cmath>
@@ -152,6 +153,28 @@ bool MakeCcdProxy(const Shape& shape, CcdProxy& proxy) {
         return true;
     }
     return false;
+}
+
+std::size_t PartCount(const Shape& shape) {
+    const auto* compound = shape.type == ShapeType::COMPOUND ? dynamic_cast<const Compound*>(&shape) : nullptr;
+    return compound ? compound->GetPartCount() : 1;
+}
+
+bool MakePartProxy(const Shape& shape, std::size_t index, CcdProxy& proxy) {
+    const auto* compound = shape.type == ShapeType::COMPOUND ? dynamic_cast<const Compound*>(&shape) : nullptr;
+    if (!compound) return MakeCcdProxy(shape, proxy);
+    const CompoundPart& part = compound->GetParts()[index];
+    if (!MakeCcdProxy(*part.shape, proxy)) return false;
+    if (proxy.vertices) return true; // polygons are stored placed
+    const double c = std::cos(double(part.angle)), s = std::sin(double(part.angle));
+    proxy.reach = 0;
+    for (std::size_t k = 0; k < proxy.count; ++k) {
+        const Vector2 v = proxy.own[k];
+        proxy.own[k] = {static_cast<float>(part.position.x + c * v.x - s * v.y),
+                        static_cast<float>(part.position.y + s * v.x + c * v.y)};
+        proxy.reach = std::max(proxy.reach, std::hypot(double(proxy.own[k].x), double(proxy.own[k].y)));
+    }
+    return true;
 }
 
 CcdSeparation ComputeSeparation(const CcdProxy& pa, const CcdPose& poseA,

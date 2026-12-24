@@ -2,6 +2,7 @@
 #include "physics/core/forces/gravity.h"
 #include "physics/math/matrix2x2.h"
 #include "physics/core/spatial_queries.h"
+#include "physics/core/compound_shape.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -449,6 +450,12 @@ void Renderer::renderBody(const RigidBody* body) {
         renderPolygon(body);
     } else if (body->shape->type == ShapeType::CAPSULE) {
         renderCapsule(body);
+    } else if (const auto* compound = dynamic_cast<const Compound*>(body->shape.get())) {
+        for (const CompoundPart& part : compound->GetParts()) {
+            RigidBody piece(*part.shape, body->material, body->GetWorldPoint(part.position), true);
+            piece.SetOrientation(body->GetOrientation() + part.angle);
+            renderBody(&piece);
+        }
     }
 }
 
@@ -578,7 +585,7 @@ void Renderer::handleMousePressed(sf::Mouse::Button button, const sf::Vector2i& 
 
                 hit = (localPoint.x >= minX && localPoint.x <= maxX &&
                        localPoint.y >= minY && localPoint.y <= maxY);
-            } else if (body->shape->type == ShapeType::CAPSULE) {
+            } else {
                 hit = ContainsPoint(*body, worldPos);
             }
 

@@ -10,6 +10,10 @@ namespace PhysicsEngine {
         virtual ~IForceGenerator() = default;
 
         virtual void applyForce(RigidBody* body) = 0;
+
+        // Called before applyForce with the duration of the step the force
+        // will act for, for forces that depend on it.
+        virtual void prepareStep(float deltaTime) { (void)deltaTime; }
     };
 }
 

@@ -131,23 +131,6 @@ namespace {
         if (pair.first->IsStatic() && pair.second->IsStatic()) return {};
         return Detail::CheckParts(pair.first.get(), piece.a, pair.second.get(), piece.b, margin);
     }
-
-    // The CCD proxy of one part, in the frame of its body.
-    bool MakePartProxy(const RigidBody& body, std::size_t index, Detail::CcdProxy& proxy) {
-        if (!body.IsCompound()) return Detail::MakeCcdProxy(*body.shape, proxy);
-        const CompoundPart& part = static_cast<const Compound&>(*body.shape).GetParts()[index];
-        if (!Detail::MakeCcdProxy(*part.shape, proxy)) return false;
-        if (proxy.vertices) return true; // polygons are stored placed
-        const double c = std::cos(double(part.angle)), s = std::sin(double(part.angle));
-        proxy.reach = 0;
-        for (std::size_t k = 0; k < proxy.count; ++k) {
-            const Vector2 v = proxy.own[k];
-            proxy.own[k] = {static_cast<float>(part.position.x + c * v.x - s * v.y),
-                            static_cast<float>(part.position.y + s * v.x + c * v.y)};
-            proxy.reach = std::max(proxy.reach, std::hypot(double(proxy.own[k].x), double(proxy.own[k].y)));
-        }
-        return true;
-    }
 }
 
 // Per-step working vectors kept between steps, so their (large) buffers are
@@ -636,7 +619,11 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
     SimulationStatistics statistics;
     potentialCollisions.clear();
     const std::uint64_t stamp = ++stepStamp;
-    for (std::size_t i = 0; i < bodies.size(); ++i) bodies[i]->worldIndex = i;
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        bodies[i]->worldIndex = i;
+        bodies[i]->previousPosition = bodies[i]->position;
+        bodies[i]->previousOrientation = bodies[i]->orientation;
+    }
 
     for (const ParticleSystemPtr& system : particleSystems) {
         statistics.integratedParticleCount += static_cast<std::uint32_t>(system->size());
@@ -673,10 +660,10 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
     for (const auto& body : bodies) body->contactWakeRequested = false;
     auto previousIslands = buildIslands(previousConstraints, true);
     for (auto& island : previousIslands) wakeIsland(island);
-    auto applyAutomaticForce = [](RigidBody& body, IForceGenerator& generator) {
+    auto applyAutomaticForce = [deltaTime](RigidBody& body, IForceGenerator& generator) {
         if (!body.IsAwake()) return;
         body.applyingAutomaticForces = true;
-        try { generator.applyForce(&body); }
+        try { generator.prepareStep(deltaTime); generator.applyForce(&body); }
         catch (...) { body.applyingAutomaticForces = false; throw; }
         body.applyingAutomaticForces = false;
     };
@@ -2215,7 +2202,7 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
         RigidBody& body = *bodies[i];
         for (std::size_t p = firstPart[i]; p < firstPart[i + 1]; ++p) {
             owner[p] = i;
-            sweepable[p] = MakePartProxy(body, p - firstPart[i], proxies[p]);
+            sweepable[p] = Detail::MakePartProxy(*body.shape, p - firstPart[i], proxies[p]);
         }
         motion[i] = (body.position-starts[i])/deltaTime;
         endPosition[i] = body.position;
@@ -2799,7 +2786,7 @@ void World::sweepLegacyCorrections(const Island& island, const std::vector<Vecto
         double furthest = 0;
         for (std::size_t p = 0; p < body.GetPartCount(); ++p) {
             Detail::CcdProxy proxy;
-            if (!MakePartProxy(body, p, proxy)) continue;
+            if (!Detail::MakePartProxy(*body.shape, p, proxy)) continue;
             furthest = std::max(furthest, proxy.reach + proxy.radius);
             parts.push_back(proxy);
         }
@@ -2830,7 +2817,7 @@ void World::sweepLegacyCorrections(const Island& island, const std::vector<Vecto
             if (box.max.x < lowX || box.min.x > highX || box.max.y < lowY || box.min.y > highY) continue;
             if (!pairCollides({bodies[j], bodies[bodyIndex(&body)]})) continue;
             Detail::CcdProxy wall;
-            if (!MakePartProxy(*other, part, wall)) continue;
+            if (!Detail::MakePartProxy(*other->shape, part, wall)) continue;
             const Detail::CcdMotion still{{other->position.x, other->position.y, double(other->orientation)}, 0, 0, 0};
             const Detail::CcdSeparation now = Detail::ComputeSeparation(proxy, motion.pose, wall, still.pose);
             double goal = target;
@@ -2883,7 +2870,7 @@ void World::stopAtStatics(const std::vector<Vector2>& fromPositions, const std::
             ? 0.0 : std::remainder(double(body.orientation) - fromAngles[i], kTwoPi);
         for (std::size_t part = 0; part < body.GetPartCount(); ++part) {
         Detail::CcdProxy proxy;
-        if (!MakePartProxy(body, part, proxy)) continue;
+        if (!Detail::MakePartProxy(*body.shape, part, proxy)) continue;
         if (moved <= proxy.thickness * proxy.thickness
             || knocked <= 0.25 * proxy.thickness * proxy.thickness) continue;
         if (!collected) {
@@ -2910,7 +2897,7 @@ void World::stopAtStatics(const std::vector<Vector2>& fromPositions, const std::
             if (box.max.x < lowX || box.min.x > highX || box.max.y < lowY || box.min.y > highY) continue;
             if (!pairCollides({bodies[i], bodies[bodyIndex(other)]})) continue;
             Detail::CcdProxy wall;
-            if (!MakePartProxy(*other, otherPart, wall)) continue;
+            if (!Detail::MakePartProxy(*other->shape, otherPart, wall)) continue;
             const Detail::CcdMotion still{{other->position.x, other->position.y, double(other->orientation)}, 0, 0, 0};
             // A middle that starts inside is being pushed out, not carried in.
             if (Detail::ComputeSeparation(centre, whole.pose, wall, still.pose).distance <= 0) continue;

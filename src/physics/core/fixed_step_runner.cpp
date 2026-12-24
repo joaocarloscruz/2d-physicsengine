@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace PhysicsEngine {
 
@@ -34,6 +35,7 @@ FixedStepResult FixedStepRunner::advance(double elapsedTime) {
     std::uint32_t stepsPerformed = 0;
     while (stepsPerformed < static_cast<std::uint32_t>(config.maxSubstepsPerAdvance)
         && accumulatedTime + tolerance >= fixedTimeStep) {
+        if (beforeStep) beforeStep(config.fixedTimeStep);
         world.step(config.fixedTimeStep);
         accumulatedTime -= fixedTimeStep;
         ++stepsPerformed;
@@ -51,6 +53,11 @@ FixedStepResult FixedStepRunner::advance(double elapsedTime) {
         accumulatedTime,
         fractionalRemainder / fixedTimeStep
     };
+}
+
+void FixedStepRunner::setBeforeStep(std::function<void(float)> callback) {
+    if (advancing) throw std::logic_error("FixedStepRunner cannot change its callback during advance.");
+    beforeStep = std::move(callback);
 }
 
 void FixedStepRunner::reset() {

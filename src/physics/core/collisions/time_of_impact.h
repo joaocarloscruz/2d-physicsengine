@@ -30,6 +30,11 @@ struct CcdProxy {
 // custom Shape whose tag does not match its class); such a pair is not swept.
 bool MakeCcdProxy(const Shape& shape, CcdProxy& proxy);
 
+// The same for part `index` of a Compound, in the compound's frame, or for the
+// shape itself when it is not one.
+bool MakePartProxy(const Shape& shape, std::size_t index, CcdProxy& proxy);
+std::size_t PartCount(const Shape& shape);
+
 struct CcdPose { double x = 0, y = 0, angle = 0; };
 
 struct CcdSeparation {

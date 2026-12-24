@@ -58,6 +58,12 @@ add_library(Engine ${ENGINE_LIBRARY_TYPE}
     ${PHYSICS_SRC_DIR}/core/gear_joint.cpp
     ${PHYSICS_SRC_DIR}/core/motor_joint.cpp
     ${PHYSICS_SRC_DIR}/core/compound_shape.cpp
+    ${PHYSICS_SRC_DIR}/core/character_controller.cpp
+    ${PHYSICS_SRC_DIR}/core/explosion.cpp
+    ${PHYSICS_SRC_DIR}/core/debug_draw.cpp
+    ${PHYSICS_SRC_DIR}/core/forces/point_gravity.cpp
+    ${PHYSICS_SRC_DIR}/core/forces/buoyancy.cpp
+    ${PHYSICS_SRC_DIR}/core/forces/wind.cpp
     ${PHYSICS_SRC_DIR}/core/softbody.cpp
     ${PHYSICS_SRC_DIR}/core/thermal_network.cpp
     ${PHYSICS_SRC_DIR}/core/wave_membrane.cpp
@@ -399,6 +405,11 @@ elseif(BUILD_TESTING)
         ${TESTS_SRC_DIR}/test_narrow_phase_regressions.cpp
         ${TESTS_SRC_DIR}/test_fuzz_narrow_phase.cpp
         ${TESTS_SRC_DIR}/test_fuzz_world.cpp
+        ${TESTS_SRC_DIR}/test_compound.cpp
+        ${TESTS_SRC_DIR}/test_game_bodies.cpp
+        ${TESTS_SRC_DIR}/test_game_joints.cpp
+        ${TESTS_SRC_DIR}/test_game_world.cpp
+        ${TESTS_SRC_DIR}/test_character.cpp
         ${TESTS_SRC_DIR}/catch_amalgamated.cpp
     )
 

@@ -1,4 +1,5 @@
 #include "physics/core/state_export.h"
+#include "physics/core/compound_shape.h"
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -30,6 +31,41 @@ void Validate(const RigidBody& b) {
 void Validate(const FluidParticle& p) {
     Finite(p.position); Finite(p.velocity); Finite(p.force); Finite(p.mass);
     Finite(p.density); Finite(p.restDensity); Finite(p.pressure); Finite(p.smoothingLength);
+}
+void WriteShape(std::ostream& out, const Shape& shape) {
+    if (shape.type == ShapeType::CIRCLE) {
+        out << "\"type\":\"circle\",\"radius\":" << shape.GetRadius();
+    } else if (const auto* capsule = dynamic_cast<const Capsule*>(&shape);
+               capsule && shape.type == ShapeType::CAPSULE) {
+        // halfLength is half the spine, excluding the rounded caps.
+        out << "\"type\":\"capsule\",\"halfLength\":" << capsule->GetHalfLength()
+            << ",\"radius\":" << capsule->GetRadius();
+    } else if (const auto* polygon = dynamic_cast<const Polygon*>(&shape);
+               polygon && shape.type == ShapeType::POLYGON) {
+        out << "\"type\":\"polygon\",\"vertices\":[";
+        bool vertexComma = false;
+        for (const auto& v : polygon->getVertices()) {
+            if (vertexComma) out << ","; vertexComma = true; Vector(out, v);
+        }
+        out << "]";
+    } else if (const auto* compound = dynamic_cast<const Compound*>(&shape);
+               compound && shape.type == ShapeType::COMPOUND) {
+        // Polygon parts are stored in the body's frame (position 0, angle 0).
+        out << "\"type\":\"compound\",\"parts\":[";
+        bool partComma = false;
+        for (const CompoundPart& part : compound->GetParts()) {
+            if (partComma) out << ",";
+            partComma = true;
+            out << "{\"position\":";
+            Vector(out, part.position);
+            out << ",\"angle\":" << part.angle << ",\"shape\":{";
+            WriteShape(out, *part.shape);
+            out << "}}";
+        }
+        out << "]";
+    } else {
+        throw std::invalid_argument("State export supports Circle, Polygon, Capsule and Compound bodies.");
+    }
 }
 void Statistics(std::ostream& out, const SimulationStatistics& s) {
     out << "{\"integratedBodyCount\":" << s.integratedBodyCount
@@ -65,24 +101,7 @@ std::string ExportWorldJson(const World& world, double time) {
             << ",\"torque\":" << b.torque << ",\"mass\":" << b.mass << ",\"inertia\":" << b.inertia
             << ",\"static\":" << b.IsStatic() << ",\"awake\":" << b.IsAwake()
             << ",\"ccd\":" << b.IsCcdEnabled() << ",\"sensor\":" << b.IsSensor() << ",\"shape\":{";
-        if (b.shape->type == ShapeType::CIRCLE) {
-            out << "\"type\":\"circle\",\"radius\":" << b.shape->GetRadius();
-        } else if (const auto* capsule = dynamic_cast<const Capsule*>(b.shape.get());
-                   capsule && b.shape->type == ShapeType::CAPSULE) {
-            // halfLength is half the spine, excluding the rounded caps.
-            out << "\"type\":\"capsule\",\"halfLength\":" << capsule->GetHalfLength()
-                << ",\"radius\":" << capsule->GetRadius();
-        } else if (const auto* polygon = dynamic_cast<const Polygon*>(b.shape.get());
-                   polygon && b.shape->type == ShapeType::POLYGON) {
-            out << "\"type\":\"polygon\",\"vertices\":[";
-            bool vertexComma = false;
-            for (const auto& v : polygon->getVertices()) {
-                if (vertexComma) out << ","; vertexComma = true; Vector(out, v);
-            }
-            out << "]";
-        } else {
-            throw std::invalid_argument("State export supports Circle, Polygon and Capsule bodies.");
-        }
+        WriteShape(out, *b.shape);
         out << "}}";
     }
     out << "],\"particleSystems\":[";

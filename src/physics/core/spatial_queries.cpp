@@ -1,5 +1,7 @@
 #include "physics/core/spatial_queries.h"
 #include "physics/core/rigidbody.h"
+#include "physics/core/compound_shape.h"
+#include "collisions/time_of_impact.h"
 #include "physics/core/world.h"
 #include "engine.h"
 #include <algorithm>
@@ -196,8 +198,10 @@ std::optional<RayHit> PolygonRay(const Polygon& polygon, const Transform& transf
         transform.World(point), ToFloat(transform.Rotate(entryNormal))};
 }
 bool Matches(const RigidBody& body, QueryFilter filter) {
-    return (body.GetCollisionCategoryBits() & filter.maskBits) != 0
-        && (filter.categoryBits & body.GetCollisionMaskBits()) != 0;
+    return &body != filter.ignore && (filter.includeSensors || !body.IsSensor())
+        && (body.GetCollisionCategoryBits() & filter.maskBits) != 0
+        && (filter.categoryBits & body.GetCollisionMaskBits()) != 0
+        && (!filter.accept || filter.accept(body));
 }
 // Represent the supporting line near the target, rather than constructing a
 // boundary point by interpolating huge segment endpoints. The dominant-axis
@@ -300,6 +304,28 @@ std::optional<SweptCircleHit> PolygonSweep(const Polygon& polygon, const Transfo
     return SweptCircleHit{line.Fraction(best->projection), transform.World(best->center),
         transform.World(best->contact), ToFloat(transform.Rotate(best->normal))};
 }
+// Calls visit(shape, position, angle) with the world pose of each part of a
+// Compound until it returns true.
+template<class Visit>
+bool AnyPart(const Shape& shape, const Transform& transform, float angle, Visit&& visit) {
+    const auto* compound = dynamic_cast<const Compound*>(&shape);
+    if (!compound) throw std::invalid_argument("Spatial queries require a valid Compound.");
+    for (const CompoundPart& part : compound->GetParts())
+        if (visit(*part.shape, transform.World(ToDouble(part.position)), angle + part.angle)) return true;
+    return false;
+}
+std::vector<Detail::CcdProxy> Proxies(const Shape& shape) {
+    std::vector<Detail::CcdProxy> proxies(Detail::PartCount(shape));
+    for (std::size_t i = 0; i < proxies.size(); ++i)
+        if (!Detail::MakePartProxy(shape, i, proxies[i]))
+            throw std::invalid_argument("Spatial queries require a Circle, convex Polygon, Capsule or Compound.");
+    return proxies;
+}
+Detail::CcdPose PoseOf(Vector2 position, float angle) {
+    Validate(position);
+    if (!std::isfinite(angle)) throw std::invalid_argument("Spatial query orientation must be finite.");
+    return {position.x, position.y, angle};
+}
 bool Earlier(const WorldRayHit& first, const WorldRayHit& second) {
     if (first.hit.fraction != second.hit.fraction)
         return first.hit.fraction < second.hit.fraction;
@@ -325,7 +351,11 @@ bool ContainsPoint(const Shape& shape, Vector2 point, Vector2 position, float or
         const Capsule& capsule = AsCapsule(shape);
         return SpineDistance(capsule, transform.Local(point)) <= capsule.GetRadius();
     }
-    throw std::invalid_argument("Spatial queries require a Circle, convex Polygon or Capsule.");
+    if (shape.type == ShapeType::COMPOUND)
+        return AnyPart(shape, transform, orientation, [&](const Shape& part, Vector2 at, float angle) {
+            return ContainsPoint(part, point, at, angle);
+        });
+    throw std::invalid_argument("Spatial queries require a Circle, convex Polygon, Capsule or Compound.");
 }
 bool ContainsPoint(const RigidBody& body, Vector2 point) {
     if (!body.shape) throw std::invalid_argument("Spatial queries require a body shape.");
@@ -346,7 +376,11 @@ bool OverlapsCircle(const Shape& shape, Vector2 center, float radius, Vector2 po
         const Capsule& capsule = AsCapsule(shape);
         return SpineDistance(capsule, transform.Local(center)) <= static_cast<double>(capsule.GetRadius()) + radius;
     }
-    throw std::invalid_argument("Spatial queries require a Circle, convex Polygon or Capsule.");
+    if (shape.type == ShapeType::COMPOUND)
+        return AnyPart(shape, transform, orientation, [&](const Shape& part, Vector2 at, float angle) {
+            return OverlapsCircle(part, center, radius, at, angle);
+        });
+    throw std::invalid_argument("Spatial queries require a Circle, convex Polygon, Capsule or Compound.");
 }
 bool OverlapsCircle(const RigidBody& body, Vector2 center, float radius) {
     if (!body.shape) throw std::invalid_argument("Spatial queries require a body shape.");
@@ -371,7 +405,17 @@ std::optional<RayHit> RayCast(const Shape& shape, Vector2 start, Vector2 end,
         return RayHit{line.Fraction(hit->projection), transform.World(hit->contact),
             ToFloat(transform.Rotate(hit->normal))};
     }
-    throw std::invalid_argument("Spatial queries require a Circle, convex Polygon or Capsule.");
+    if (shape.type == ShapeType::COMPOUND) {
+        std::optional<RayHit> best;
+        AnyPart(shape, transform, orientation, [&](const Shape& part, Vector2 at, float angle) {
+            const auto hit = RayCast(part, start, end, at, angle);
+            // Starting inside any part is starting inside the body.
+            if (hit && (!best || hit->fraction < best->fraction || (hit->normal.x == 0 && hit->normal.y == 0))) best = hit;
+            return best && best->normal.x == 0 && best->normal.y == 0;
+        });
+        return best;
+    }
+    throw std::invalid_argument("Spatial queries require a Circle, convex Polygon, Capsule or Compound.");
 }
 std::optional<RayHit> RayCast(const RigidBody& body, Vector2 start, Vector2 end) {
     if (!body.shape) throw std::invalid_argument("Spatial queries require a body shape.");
@@ -408,7 +452,62 @@ std::optional<SweptCircleHit> SweepCircle(const Shape& shape, Vector2 start, Vec
         return SweptCircleHit{line.Fraction(hit->projection), transform.World(hit->center),
             transform.World(hit->contact), ToFloat(transform.Rotate(hit->normal))};
     }
-    throw std::invalid_argument("Spatial queries require a Circle, convex Polygon or Capsule.");
+    if (shape.type == ShapeType::COMPOUND) {
+        std::optional<SweptCircleHit> best;
+        AnyPart(shape, transform, orientation, [&](const Shape& part, Vector2 at, float angle) {
+            const auto hit = SweepCircle(part, start, end, radius, at, angle);
+            if (hit && (!best || hit->fraction < best->fraction)) best = hit;
+            return false;
+        });
+        return best;
+    }
+    throw std::invalid_argument("Spatial queries require a Circle, convex Polygon, Capsule or Compound.");
+}
+bool Overlaps(const Shape& a, Vector2 positionA, float angleA, const Shape& b, Vector2 positionB, float angleB) {
+    const auto as = Proxies(a), bs = Proxies(b);
+    const Detail::CcdPose poseA = PoseOf(positionA, angleA), poseB = PoseOf(positionB, angleB);
+    for (const auto& p : as)
+        for (const auto& q : bs)
+            if (Detail::ComputeSeparation(p, poseA, q, poseB).distance <= 0) return true;
+    return false;
+}
+Vector2 ClosestPoint(const RigidBody& body, Vector2 point) {
+    if (!body.shape) throw std::invalid_argument("Spatial queries require a body shape.");
+    Validate(point);
+    if (ContainsPoint(body, point)) return point;
+    Detail::CcdProxy dot;
+    dot.count = 1; // a circle of radius 0 at the origin
+    const Detail::CcdPose pose = PoseOf(body.GetPosition(), body.GetOrientation());
+    Detail::CcdSeparation nearest;
+    nearest.distance = std::numeric_limits<double>::infinity();
+    for (const auto& part : Proxies(*body.shape)) {
+        const auto s = Detail::ComputeSeparation(part, pose, dot, {point.x, point.y, 0});
+        if (s.distance < nearest.distance) nearest = s;
+    }
+    return ToFloat({nearest.ax, nearest.ay});
+}
+std::optional<ShapeHit> ShapeCast(const RigidBody& target, const Shape& shape, Vector2 start,
+    float angle, Vector2 translation) {
+    if (!target.shape) throw std::invalid_argument("Spatial queries require a body shape.");
+    Validate(translation);
+    const Detail::CcdMotion moving{PoseOf(start, angle), translation.x, translation.y, 0};
+    const Detail::CcdMotion still{PoseOf(target.GetPosition(), target.GetOrientation()), 0, 0, 0};
+    std::optional<ShapeHit> best;
+    const auto movers = Proxies(shape);
+    for (const auto& p : Proxies(*target.shape))
+        for (const auto& q : movers) {
+            const auto now = Detail::ComputeSeparation(p, still.pose, q, moving.pose);
+            if (now.distance <= 0) return ShapeHit{0, start, ToFloat({now.bx, now.by}), {}};
+            const double tolerance = 1e-5 * std::min(p.reach + p.radius, q.reach + q.radius);
+            // The gap between convex shapes that translate is a convex
+            // function of time: one that does not close now never does.
+            if (now.distance <= tolerance && now.normalX * translation.x + now.normalY * translation.y >= 0) continue;
+            const auto toi = Detail::TimeOfImpact(p, still, q, moving, 1, 0, tolerance);
+            if (toi.state == Detail::CcdToi::State::Separated || (best && toi.time >= best->fraction)) continue;
+            best = ShapeHit{toi.time, ToFloat(ToDouble(start) + ToDouble(translation) * toi.time),
+                ToFloat({toi.separation.ax, toi.separation.ay}), ToFloat({toi.separation.normalX, toi.separation.normalY})};
+        }
+    return best;
 }
 std::optional<SweptCircleHit> SweepCircle(const RigidBody& body, Vector2 start, Vector2 end, float radius) {
     if (!body.shape) throw std::invalid_argument("Spatial queries require a body shape.");
@@ -487,6 +586,59 @@ std::optional<WorldSweptCircleHit> NearestSweep(const Scene& world, Vector2 star
     }
     return result;
 }
+template<class Scene>
+std::vector<RigidBodyPtr> BoxResults(const Scene& world, Vector2 lower, Vector2 upper, const QueryFilter& filter) {
+    Validate(lower); Validate(upper);
+    if (lower.x > upper.x || lower.y > upper.y) throw std::invalid_argument("Query box corners must be in order.");
+    AABB box;
+    box.min = lower;
+    box.max = upper;
+    std::vector<RigidBodyPtr> result;
+    for (const auto& body : world.getBodies())
+        if (body->GetAABB().IsOverlapping(box) && Matches(*body, filter)) result.push_back(body);
+    std::sort(result.begin(), result.end(), [](const RigidBodyPtr& a, const RigidBodyPtr& b) { return a->GetId() < b->GetId(); });
+    return result;
+}
+// Bounds of the shape's whole path, for a quick rejection.
+AABB PathBounds(const Shape& shape, Vector2 start, float angle, Vector2 translation) {
+    const RigidBody stand(shape, Material{}, start, true);
+    RigidBody& posed = const_cast<RigidBody&>(stand);
+    posed.SetOrientation(angle);
+    AABB box = posed.GetAABB();
+    box.min = {box.min.x + std::min(translation.x, 0.0f), box.min.y + std::min(translation.y, 0.0f)};
+    box.max = {box.max.x + std::max(translation.x, 0.0f), box.max.y + std::max(translation.y, 0.0f)};
+    return box;
+}
+template<class Scene>
+std::vector<RigidBodyPtr> ShapeResults(const Scene& world, const Shape& shape, Vector2 position, float angle,
+    const QueryFilter& filter) {
+    const AABB box = PathBounds(shape, position, angle, {});
+    std::vector<RigidBodyPtr> result;
+    for (const auto& body : world.getBodies())
+        if (body->GetAABB().IsOverlapping(box) && Matches(*body, filter)
+            && Overlaps(*body->shape, body->GetPosition(), body->GetOrientation(), shape, position, angle)) result.push_back(body);
+    std::sort(result.begin(), result.end(), [](const RigidBodyPtr& a, const RigidBodyPtr& b) { return a->GetId() < b->GetId(); });
+    return result;
+}
+template<class Scene>
+std::vector<WorldShapeHit> CastResults(const Scene& world, const Shape& shape, Vector2 start, float angle,
+    Vector2 translation, const QueryFilter& filter) {
+    Validate(translation);
+    const AABB box = PathBounds(shape, start, angle, translation);
+    std::vector<WorldShapeHit> result;
+    for (const auto& body : world.getBodies()) {
+        if (!body->GetAABB().IsOverlapping(box) || !Matches(*body, filter)) continue;
+        if (const auto hit = ShapeCast(*body, shape, start, angle, translation)) result.push_back({body, *hit});
+    }
+    std::sort(result.begin(), result.end(), [](const WorldShapeHit& a, const WorldShapeHit& b) {
+        return a.hit.fraction != b.hit.fraction ? a.hit.fraction < b.hit.fraction : a.body->GetId() < b.body->GetId();
+    });
+    return result;
+}
+std::optional<WorldShapeHit> First(std::vector<WorldShapeHit> hits) {
+    if (hits.empty()) return std::nullopt;
+    return hits.front();
+}
 } // namespace
 
 std::vector<RigidBodyPtr> QueryPoint(const World& s, Vector2 p, QueryFilter f) { return PointResults(s,p,f); }
@@ -501,4 +653,12 @@ std::vector<WorldSweptCircleHit> SweepCircleAll(const World& s, Vector2 a, Vecto
 std::vector<WorldSweptCircleHit> SweepCircleAll(const Engine& s, Vector2 a, Vector2 b, float r, QueryFilter f) { return SweepResults(s,a,b,r,f); }
 std::optional<WorldSweptCircleHit> SweepCircleNearest(const World& s, Vector2 a, Vector2 b, float r, QueryFilter f) { return NearestSweep(s,a,b,r,f); }
 std::optional<WorldSweptCircleHit> SweepCircleNearest(const Engine& s, Vector2 a, Vector2 b, float r, QueryFilter f) { return NearestSweep(s,a,b,r,f); }
+std::vector<RigidBodyPtr> QueryAABB(const World& s, Vector2 a, Vector2 b, QueryFilter f) { return BoxResults(s,a,b,f); }
+std::vector<RigidBodyPtr> QueryShape(const World& s, const Shape& h, Vector2 p, float a, QueryFilter f) { return ShapeResults(s,h,p,a,f); }
+std::vector<WorldShapeHit> ShapeCastAll(const World& s, const Shape& h, Vector2 p, float a, Vector2 t, QueryFilter f) { return CastResults(s,h,p,a,t,f); }
+std::optional<WorldShapeHit> ShapeCastNearest(const World& s, const Shape& h, Vector2 p, float a, Vector2 t, QueryFilter f) { return First(CastResults(s,h,p,a,t,f)); }
+std::vector<RigidBodyPtr> QueryAABB(const Engine& s, Vector2 a, Vector2 b, QueryFilter f) { return BoxResults(s,a,b,f); }
+std::vector<RigidBodyPtr> QueryShape(const Engine& s, const Shape& h, Vector2 p, float a, QueryFilter f) { return ShapeResults(s,h,p,a,f); }
+std::vector<WorldShapeHit> ShapeCastAll(const Engine& s, const Shape& h, Vector2 p, float a, Vector2 t, QueryFilter f) { return CastResults(s,h,p,a,t,f); }
+std::optional<WorldShapeHit> ShapeCastNearest(const Engine& s, const Shape& h, Vector2 p, float a, Vector2 t, QueryFilter f) { return First(CastResults(s,h,p,a,t,f)); }
 }

@@ -423,14 +423,15 @@ namespace PhysicsEngine {
         ValidateFinite(p);
         contactWakeRequested = true;
         Wake();
-        position = p;
+        // A teleport, not a motion to interpolate over.
+        position = previousPosition = p;
     }
 
     void RigidBody::SetOrientation(float o) {
         ValidateFinite(o);
         contactWakeRequested = true;
         Wake();
-        orientation = o;
+        orientation = previousOrientation = o;
     }
 
     void RigidBody::SetMass(float m) {
@@ -610,6 +611,19 @@ namespace PhysicsEngine {
         const Detail::CosSin r = Detail::CachedCosSin(double(orientation));
         const double x = static_cast<double>(p.x) - position.x, y = static_cast<double>(p.y) - position.y;
         return CheckedVector(r.cosine * x + r.sine * y, r.cosine * y - r.sine * x);
+    }
+
+    Vector2 RigidBody::GetInterpolatedPosition(double alpha) const {
+        ValidateFinite(alpha);
+        return CheckedVector(previousPosition.x + (double(position.x) - previousPosition.x) * alpha,
+                             previousPosition.y + (double(position.y) - previousPosition.y) * alpha);
+    }
+
+    float RigidBody::GetInterpolatedOrientation(double alpha) const {
+        ValidateFinite(alpha);
+        // The short way round: orientations wrap.
+        return CheckedFloat(previousOrientation
+            + std::remainder(double(orientation) - previousOrientation, 6.283185307179586476925) * alpha);
     }
 
     Vector2 RigidBody::GetForce() const {

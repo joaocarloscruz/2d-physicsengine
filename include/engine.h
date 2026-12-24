@@ -4,6 +4,7 @@
 #include <vector>
 #include <memory>
 #include <string>
+#include <functional>
 #include <map>
 #include "physics/core/world.h"
 #include "physics/core/shape.h"
@@ -21,6 +22,11 @@ namespace PhysicsEngine {
         void stepFixed();
         FixedStepResult advance(double elapsedTime);
         void resetTiming();
+        // See FixedStepRunner::setBeforeStep. Runs under advance and stepFixed.
+        void setBeforeStep(std::function<void(float)> callback);
+        // The world underneath, for everything not wrapped here.
+        World& getWorld() { return world; }
+        const World& getWorld() const { return world; }
         double getAccumulatedTime() const;
         std::uint64_t getTotalStepCount() const;
         void setSimulationConfig(const SimulationConfig& config);
@@ -50,6 +56,7 @@ namespace PhysicsEngine {
     private:
         World world;
         FixedStepRunner fixedStepRunner;
+        std::function<void(float)> beforeStep;
         std::map<std::string, Material> materials;
     };
 }

@@ -18,7 +18,13 @@ namespace PhysicsEngine {
         world.step(deltaTime);
     }
 
+    void Engine::setBeforeStep(std::function<void(float)> callback) {
+        fixedStepRunner.setBeforeStep(callback);
+        beforeStep = std::move(callback);
+    }
+
     void Engine::stepFixed() {
+        if (beforeStep) beforeStep(world.getSimulationConfig().fixedTimeStep);
         world.step();
     }
 
