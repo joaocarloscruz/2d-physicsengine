@@ -2,6 +2,7 @@
 #define COLLISION_RESOLVER_H
 
 #include "collision_manifold.h"
+#include "contact_settings.h"
 #include "../simulation_config.h"
 #include <array>
 #include <cstdint>
@@ -55,11 +56,14 @@ namespace PhysicsEngine {
         std::uint8_t pointCount = 0;
         float staticFriction = 0.0f;
         float dynamicFriction = 0.0f;
+        float restitution = 0.0f;
+        float surfaceSpeed = 0.0f; // see ContactSettings
         float positionCorrectionFactor = 0.0f;
         float penetrationSlop = 0.0f;
         float maxPositionCorrection = 0.0f;
         float velocityTolerance = 0.0f;
         ContactImpulseCache* cache = nullptr;
+        std::uint16_t partA = 0, partB = 0; // see CollisionManifold
 
         // Solver scratch, not contact state: the points' world positions for
         // the recorded bodies, poses and anchors. Velocity iterations leave
@@ -130,7 +134,9 @@ namespace PhysicsEngine {
             const SimulationConfig& config,
             // true when config is known valid (World validates its own
             // configuration when it is set), skipping the re-check
-            bool configValidated = false
+            bool configValidated = false,
+            // null: DefaultContactSettings
+            const ContactSettings* settings = nullptr
         );
 
         static void WarmStart(ContactConstraint& constraint);

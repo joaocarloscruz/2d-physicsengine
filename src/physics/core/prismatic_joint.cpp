@@ -227,4 +227,9 @@ void PrismaticJoint::prepareStep(float dt) {
     if (dt<=0) transverseImpulse=angularImpulse=0;
 }
 bool PrismaticJoint::preventsSleeping() const { return motorEnabled && maxMotorForce>0 && motorSpeed!=0; }
+IJoint::Reaction PrismaticJoint::reactionImpulse() const {
+    const D2 e = Rotate({axisX, axisY}, a->orientation), n{-e.y, e.x};
+    const D2 p = e * (motorImpulse + lowerImpulse + upperImpulse) + n * transverseImpulse;
+    return {{p.x, p.y}, angularImpulse};
+}
 }

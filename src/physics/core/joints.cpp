@@ -299,7 +299,38 @@ void IJoint::prepareStep(float deltaTime) {
         throw std::invalid_argument("Joint step duration must be finite and non-negative.");
     Validate(*a);
     Validate(*b);
+    reactionDuration = deltaTime;
     startMotion = {a->velocity, b->velocity, a->angularVelocity, b->angularVelocity};
+}
+
+Vector2 IJoint::getReactionForce() const {
+    if (reactionDuration <= 0) return {};
+    const Reaction r = reactionImpulse();
+    const double scale = impulseSubsteps / double(reactionDuration);
+    return CheckedVector({r.linear.x * scale, r.linear.y * scale});
+}
+float IJoint::getReactionTorque() const {
+    return reactionDuration > 0 ? CheckedFloat(reactionImpulse().angular * impulseSubsteps / reactionDuration) : 0.0f;
+}
+void IJoint::setBreakLimits(float maxForce, float maxTorque) {
+    if (!(maxForce >= 0) || !(maxTorque >= 0)) // also false for NaN
+        throw std::invalid_argument("Joint break limits must be non-negative.");
+    breakForce = maxForce;
+    breakTorque = maxTorque;
+}
+IJoint::SolverState IJoint::saveSolverState() {
+    SolverState state;
+    for (const double *value : solverValues()) state.values.push_back(*value);
+    state.substeps = impulseSubsteps;
+    state.duration = reactionDuration;
+    return state;
+}
+void IJoint::restoreSolverState(const SolverState &state) {
+    const auto values = solverValues();
+    if (values.size() != state.values.size()) throw std::invalid_argument("Solver state is of another joint.");
+    for (std::size_t i = 0; i < values.size(); ++i) *values[i] = state.values[i];
+    impulseSubsteps = state.substeps;
+    reactionDuration = state.duration;
 }
 
 void IJoint::matchSubsteps(int substeps, float substepDuration) {
@@ -746,4 +777,12 @@ void RevoluteJoint::finishSwing() {
     pointImpulseX += driftImpulseX;
     pointImpulseY += driftImpulseY;
 }
-} // namespace PhysicsEngine
+IJoint::Reaction DistanceJoint::reactionImpulse() const {
+    const D2 u = Direction(Geometry(*a, *b, localA, localB).delta);
+    const double along = rigid() ? impulse : springImpulse + lowerImpulse - upperImpulse;
+    return {{u.x * along, u.y * along}, 0};
+}
+IJoint::Reaction RevoluteJoint::reactionImpulse() const {
+    return {{pointImpulseX, pointImpulseY}, motorImpulse + lowerImpulse - upperImpulse + lockImpulse};
+}
+}

@@ -125,4 +125,5 @@ bool WeldJoint::solvePosition(float tolerance, float maxCorrection) {
     ApplyPoint(*a, *b, f, SolvePointMass(*a, *b, f.ra, f.rb, error * -1), 0, true);
     return distance <= tolerance;
 }
+IJoint::Reaction WeldJoint::reactionImpulse() const { return {{linearImpulseX, linearImpulseY}, angularImpulse}; }
 }

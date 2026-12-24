@@ -199,4 +199,9 @@ bool WheelJoint::solvePosition(float tolerance, float maxCorrection) {
     }
     return std::abs(error) <= tolerance && std::abs(travel) <= tolerance;
 }
+IJoint::Reaction WheelJoint::reactionImpulse() const {
+    const D2 e = Rotate(D2{axisX, axisY}, a->orientation), n = e.perp();
+    const D2 p = e * (springImpulse + lowerImpulse - upperImpulse) + n * transverseImpulse;
+    return {{p.x, p.y}, motorImpulse};
+}
 }

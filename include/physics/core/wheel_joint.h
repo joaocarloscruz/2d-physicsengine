@@ -44,6 +44,8 @@ protected:
     void warmStart(float factor) override;
     void solveVelocity() override;
     bool solvePosition(float tolerance, float maxCorrection) override;
+    Reaction reactionImpulse() const override;
+    std::vector<double*> solverValues() override { return {&springImpulse, &lowerImpulse, &upperImpulse, &transverseImpulse, &motorImpulse}; }
 private:
     double axisX, axisY;
     float springFrequency = 0, springDamping = 0;

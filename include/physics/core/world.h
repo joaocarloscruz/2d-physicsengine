@@ -4,6 +4,7 @@
 #include <vector>
 #include <memory>
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include "rigidbody.h"
@@ -13,6 +14,7 @@
 #include "collisions/collision_manifold.h"
 #include "collisions/collision_dispatcher.h"
 #include "collisions/collision_resolver.h"
+#include "collisions/contact_settings.h"
 #include "collisions/collision_listener.h"
 #include "collisions/broad_phase/ibroad_phase.h"
 #include "types.h"
@@ -28,8 +30,29 @@ struct ForceRegistration {
     std::unique_ptr<IForceGenerator> generator;
 };
 
+// What World::saveState returns: everything a step reads and changes. Cheap to
+// copy; valid for the world that made it for as long as either lives.
+class WorldState {
+public:
+    WorldState() = default;
+    bool empty() const { return !data; }
+private:
+    friend class World;
+    struct Data;
+    std::shared_ptr<const Data> data;
+};
+
 class World {
 public:
+    // Whether two bodies may touch at all, asked after the category, mask and
+    // group rules. It may be asked several times a step and must give the
+    // same answer each time within one.
+    using ContactFilter = std::function<bool(const RigidBody&, const RigidBody&)>;
+    // Called once per step for each contact before it is solved, touching or
+    // about to touch, with its geometry (normal from A to B) and settings it
+    // may change. Neither callback may add or remove bodies or joints.
+    using PreSolve = std::function<void(const CollisionManifold&, ContactSettings&)>;
+
     World();
     explicit World(const SimulationConfig& config);
     ~World();
@@ -51,6 +74,23 @@ public:
     void addCollisionListener(ICollisionListener* listener);
     void removeCollisionListener(ICollisionListener* listener);
 
+    // An empty function (the default) removes the callback.
+    void setContactFilter(ContactFilter filter);
+    void setPreSolve(PreSolve callback);
+    // What touches now, as after the last step: solid contacts and sensor
+    // overlaps, in order of body ids. The second lists one body's.
+    std::vector<CollisionEvent> getContacts() const;
+    std::vector<CollisionEvent> getContacts(const RigidBody& body) const;
+
+    // Saves the bodies and joints in the world, their motion and the solver's
+    // memory of their contacts, so that restoreState followed by the same
+    // steps repeats them exactly: rollback, rewind, quick saves. Settings
+    // (masses, filters, motors, ...), forces and particle systems are not
+    // part of it and stay as they are. Restoring raises no events. Throws
+    // std::invalid_argument for an empty state or one of another world.
+    WorldState saveState() const;
+    void restoreState(const WorldState& state);
+
     void setBroadPhase(std::unique_ptr<IBroadPhase> bp);
     void setSimulationConfig(const SimulationConfig& config);
 
@@ -68,12 +108,16 @@ public:
 
 private:
     friend struct Detail::ExperimentalWorldStep;
+    friend class WorldState;
     bool stepInternal(float deltaTime, Detail::IntegrationStrategy* strategy);
     void requireMutationAllowed() const;
     struct ContactKey {
         std::uint64_t first;
         std::uint64_t second;
+        // The touching parts of compound bodies: first's in the high half.
+        std::uint32_t parts = 0;
 
+        static ContactKey From(const CollisionManifold& manifold);
         static ContactKey From(const RigidBody* bodyA, const RigidBody* bodyB);
         bool contains(std::uint64_t bodyId) const;
         bool operator==(const ContactKey& other) const;
@@ -97,6 +141,18 @@ private:
     // the swept CCD impacts.
     void stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         std::vector<CollisionManifold>& impacts);
+    // Whether a contact is solved this step, and how: one-way platforms, then
+    // the pre-solve callback, whose answers are kept for the step.
+    bool resolveContact(const CollisionManifold& manifold, ContactSettings& settings);
+    // Fills passingPairs: bodies on the far side of a one-way platform.
+    void findPassingPairs();
+    // Sensor pairs of two static bodies, one of them kinematic, which the
+    // broad phase leaves out.
+    void addKinematicSensorPairs(std::vector<CollisionPair>& sensorPairs) const;
+    bool passesFilter(const CollisionPair& pair) const;
+    // Adds what a contact did to its event of this step.
+    void reportImpact(const ContactKey& key, double approachSpeed, double impulse);
+    void breakJoints();
     // Position of body in `bodies` (O(1) through the index each step
     // records), or bodies.size() when the body is not in this world.
     std::size_t findBodyIndex(const RigidBody* body) const;
@@ -120,6 +176,8 @@ private:
         RigidBodyPtr bodyB;
         // Step stamp of the last step in which this contact was touching.
         std::uint64_t activeStep = 0;
+        // Where this step's event waits in pendingEvents.
+        std::size_t pendingIndex = 0;
     };
     void dispatchEvents();
     // Records the start-of-step poses that advanceCcd sweeps from.
@@ -148,6 +206,9 @@ private:
     void endContacts(std::uint64_t bodyId);
     std::unordered_map<ContactKey, PendingEvent, ContactKeyHash> contactEvents;
     std::vector<PendingEvent> pendingEvents;
+    std::vector<JointBreakEvent> pendingBreaks;
+    ContactFilter contactFilter;
+    PreSolve preSolve;
     bool dispatchingEvents = false;
     bool stepping = false;
     std::vector<RigidBodyPtr> bodies;
@@ -174,6 +235,11 @@ private:
     std::uint64_t touchingStamp = ~std::uint64_t{0};
     std::size_t touchingCount = 0;
     ContactKeySet jointedPairs;
+    // Pairs with a one-way platform: those passing through it this step, and
+    // those it held up in the last step and in this one.
+    ContactKeySet passingPairs, heldPairs, heldNow;
+    std::unordered_map<ContactKey, ContactSettings, ContactKeyHash> resolvedContacts;
+    std::shared_ptr<const char> stateOwner = std::make_shared<const char>('\0');
     struct StepScratch;
     std::unique_ptr<StepScratch> scratch;
 };

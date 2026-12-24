@@ -28,6 +28,8 @@ protected:
     void warmStart(float factor) override;
     void solveVelocity() override;
     bool solvePosition(float tolerance, float maxCorrection) override;
+    Reaction reactionImpulse() const override;
+    std::vector<double*> solverValues() override { return {&linearImpulseX, &linearImpulseY, &angularImpulse}; }
 private:
     double referenceAngle;
     float linearFrequency = 0, linearDamping = 0;

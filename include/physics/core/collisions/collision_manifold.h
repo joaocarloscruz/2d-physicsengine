@@ -23,6 +23,9 @@ namespace PhysicsEngine {
         Vector2 contactPoint;
         std::array<ContactPoint, 2> contacts{};
         std::uint8_t contactCount = 0;
+        // Which part of each body touches (0 unless its shape is a Compound).
+        std::uint16_t partA = 0;
+        std::uint16_t partB = 0;
     };
 }
 

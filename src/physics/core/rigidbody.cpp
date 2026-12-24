@@ -1,5 +1,7 @@
 #include "physics/core/rigidbody.h"
 #include "physics/core/shape.h"
+#include "physics/core/compound_shape.h"
+#include "collisions/part_collision.h"
 #include "trig_cache.h"
 #include "physics/math/vector2.h"
 #include <stdexcept>
@@ -112,7 +114,46 @@ namespace PhysicsEngine {
         } else {
             SetMass(material.density * shape->GetArea());
         }
+        if (shape->type == ShapeType::COMPOUND) {
+            const auto* compound = dynamic_cast<const Compound*>(shape.get());
+            if (!compound) throw std::invalid_argument("RigidBody requires a valid Compound.");
+            // Static stand-ins: they only lend their outline and pose.
+            for (const auto& part : compound->GetParts())
+                parts.push_back(std::make_unique<RigidBody>(*part.shape, material, pos, true));
+        }
+    }
 
+    RigidBody::~RigidBody() = default;
+
+    RigidBody* Detail::PartBody(const RigidBody& body, std::size_t index) {
+        if (body.parts.empty()) return const_cast<RigidBody*>(&body);
+        RigidBody& part = *body.parts.at(index);
+        const auto& placed = static_cast<const Compound&>(*body.shape).GetParts()[index];
+        if (placed.position.x == 0 && placed.position.y == 0) part.position = body.position;
+        else part.position = body.GetWorldPoint(placed.position);
+        part.orientation = placed.angle == 0 ? body.orientation
+            : CheckedFloat(double(body.orientation) + placed.angle);
+        return &part;
+    }
+
+    const std::vector<AABB>& Detail::PartBounds(const RigidBody& body) {
+        const std::size_t count = body.GetPartCount();
+        if (body.partBounds.size() != count || !(body.partBoundsPosition == body.position)
+            || body.partBoundsOrientation != body.orientation) {
+            body.partBounds.clear();
+            for (std::size_t i = 0; i < count; ++i) body.partBounds.push_back(PartBody(body, i)->GetAABB());
+            body.partBoundsPosition = body.position;
+            body.partBoundsOrientation = body.orientation;
+        }
+        return body.partBounds;
+    }
+
+    namespace {
+        // The acceleration that, over dt, does what load and damping do
+        // together: v' = (v + a dt) / (1 + c dt), stable at any damping.
+        double Damped(double acceleration, double speed, double damping, double dt) {
+            return damping > 0 ? (acceleration - damping * speed) / (1 + damping * dt) : acceleration;
+        }
     }
 
     void RigidBody::ApplyForce(const Vector2& f) {
@@ -146,6 +187,29 @@ namespace PhysicsEngine {
         angularVelocity = nextAngularVelocity;
     }
 
+    void RigidBody::ApplyForceAt(const Vector2& f, const Vector2& worldPoint) {
+        ValidateFinite(f); ValidateFinite(worldPoint); ValidateFinite(position); ValidateFinite(torque);
+        const double lever = (static_cast<double>(worldPoint.x) - position.x) * f.y
+            - (static_cast<double>(worldPoint.y) - position.y) * f.x;
+        const float nextTorque = CheckedFloat(torque + lever);
+        ApplyForce(f);
+        torque = nextTorque;
+    }
+
+    void RigidBody::ApplyImpulseAt(const Vector2& impulse, const Vector2& worldPoint) {
+        ValidateFinite(worldPoint); ValidateFinite(position);
+        ApplyImpulse(impulse, CheckedVector(static_cast<double>(worldPoint.x) - position.x,
+                                            static_cast<double>(worldPoint.y) - position.y));
+    }
+
+    void RigidBody::ApplyAngularImpulse(float impulse) {
+        ValidateFinite(impulse); ValidateFinite(angularVelocity);
+        if (isStatic) return;
+        const float next = CheckedFloat(angularVelocity + static_cast<double>(inverseInertia) * impulse);
+        if (impulse != 0) Wake();
+        angularVelocity = next;
+    }
+
     void RigidBody::Integrate(float deltaTime) {
         Integrate(deltaTime, SimulationConfig{});
     }
@@ -164,9 +228,9 @@ namespace PhysicsEngine {
         // body update only after every result is representable. World validates
         // its private config; the public overload supplies the default config.
         const double dt = deltaTime;
-        const double ax = static_cast<double>(force.x) * inverseMass;
-        const double ay = static_cast<double>(force.y) * inverseMass;
-        const double alpha = static_cast<double>(torque) * inverseInertia;
+        const double ax = Damped(static_cast<double>(force.x) * inverseMass, velocity.x, linearDamping, dt);
+        const double ay = Damped(static_cast<double>(force.y) * inverseMass, velocity.y, linearDamping, dt);
+        const double alpha = Damped(static_cast<double>(torque) * inverseInertia, angularVelocity, angularDamping, dt);
         const Vector2 nextPosition = CheckedVector(
             position.x + velocity.x * dt + 0.5 * ax * dt * dt,
             position.y + velocity.y * dt + 0.5 * ay * dt * dt);
@@ -214,9 +278,9 @@ namespace PhysicsEngine {
         ValidateFinite(force); ValidateFinite(torque);
         ValidateInverseProperties(*this);
         const double dt = deltaTime;
-        start.ax = static_cast<double>(force.x) * inverseMass;
-        start.ay = static_cast<double>(force.y) * inverseMass;
-        start.alpha = static_cast<double>(torque) * inverseInertia;
+        start.ax = Damped(static_cast<double>(force.x) * inverseMass, velocity.x, linearDamping, dt);
+        start.ay = Damped(static_cast<double>(force.y) * inverseMass, velocity.y, linearDamping, dt);
+        start.alpha = Damped(static_cast<double>(torque) * inverseInertia, angularVelocity, angularDamping, dt);
         double vx = velocity.x + start.ax * dt;
         double vy = velocity.y + start.ay * dt;
         double omega = angularVelocity + start.alpha * dt;
@@ -270,6 +334,77 @@ namespace PhysicsEngine {
     void RigidBody::SetKinematic(bool enabled) {
         if (enabled && !isStatic) throw std::logic_error("Only a static RigidBody can be kinematic.");
         kinematic = enabled;
+    }
+
+    void RigidBody::SetStatic(bool enabled) {
+        if (isStatic == enabled) return;
+        contactWakeRequested = true;
+        velocity = {}; angularVelocity = 0;
+        force = {}; torque = 0;
+        if (enabled) {
+            dynamicMass = mass;
+            isStatic = true;
+            mass = inverseMass = inertia = inverseInertia = 0;
+            return;
+        }
+        isStatic = false;
+        try { SetMass(dynamicMass > 0 ? dynamicMass : material.density * shape->GetArea()); }
+        catch (...) { isStatic = true; throw; }
+        kinematic = false;
+        Wake();
+    }
+
+    void RigidBody::Sleep() {
+        if (isStatic) return;
+        awake = false;
+        velocity = {}; angularVelocity = 0;
+        force = {}; torque = 0;
+    }
+
+    void RigidBody::SetGravityScale(float scale) {
+        ValidateFinite(scale);
+        if (scale == gravityScale) return;
+        gravityScale = scale;
+        Wake();
+    }
+
+    void RigidBody::SetLinearDamping(float damping) {
+        if (!std::isfinite(damping) || damping < 0) throw std::invalid_argument("Damping must be finite and non-negative.");
+        linearDamping = damping;
+    }
+
+    void RigidBody::SetAngularDamping(float damping) {
+        if (!std::isfinite(damping) || damping < 0) throw std::invalid_argument("Damping must be finite and non-negative.");
+        angularDamping = damping;
+    }
+
+    void RigidBody::SetSurfaceSpeed(float speed) {
+        ValidateFinite(speed);
+        if (speed == surfaceSpeed) return;
+        // Sleeping bodies on the belt feel it start, stop or change speed.
+        Wake(); contactWakeRequested = true;
+        surfaceSpeed = speed;
+    }
+
+    void RigidBody::SetOneWay(bool enabled, const Vector2& localNormal) {
+        ValidateFinite(localNormal);
+        const double length = std::hypot(double(localNormal.x), double(localNormal.y));
+        if (length == 0) throw std::invalid_argument("One-way normal must not be zero.");
+        Wake(); contactWakeRequested = true;
+        oneWay = enabled;
+        oneWayNormal = {static_cast<float>(localNormal.x / length), static_cast<float>(localNormal.y / length)};
+    }
+
+    void RigidBody::SetIgnoresOneWay(bool ignores) {
+        if (ignores == ignoresOneWay) return;
+        Wake(); contactWakeRequested = true;
+        ignoresOneWay = ignores;
+    }
+
+    void RigidBody::SetCollisionGroup(int group) {
+        if (group == collisionGroup) return;
+        Wake(); contactWakeRequested = true;
+        collisionGroup = group;
     }
 
     void RigidBody::SetVelocity(const Vector2& v) {
@@ -407,6 +542,14 @@ namespace PhysicsEngine {
                      StoreBound(DirectedSum(position.y, -reachY, false), false)},
                     {StoreBound(DirectedSum(position.x, reachX, true), true),
                      StoreBound(DirectedSum(position.y, reachY, true), true)}};
+        } else if (IsCompound()) {
+            const auto& bounds = Detail::PartBounds(*this);
+            AABB all = bounds.front();
+            for (const AABB& box : bounds) {
+                all.min = {std::min(all.min.x, box.min.x), std::min(all.min.y, box.min.y)};
+                all.max = {std::max(all.max.x, box.max.x), std::max(all.max.y, box.max.y)};
+            }
+            return all;
         }
         throw std::invalid_argument("RigidBody bounds require a supported shape.");
     }
@@ -448,6 +591,27 @@ namespace PhysicsEngine {
         return velocity + Vector2::cross(angularVelocity, r);
     }
 
+    Vector2 RigidBody::GetWorldVector(const Vector2& v) const {
+        const Detail::CosSin r = Detail::CachedCosSin(double(orientation));
+        return CheckedVector(r.cosine * v.x - r.sine * v.y, r.sine * v.x + r.cosine * v.y);
+    }
+
+    Vector2 RigidBody::GetLocalVector(const Vector2& v) const {
+        const Detail::CosSin r = Detail::CachedCosSin(double(orientation));
+        return CheckedVector(r.cosine * v.x + r.sine * v.y, r.cosine * v.y - r.sine * v.x);
+    }
+
+    Vector2 RigidBody::GetWorldPoint(const Vector2& p) const {
+        const Detail::CosSin r = Detail::CachedCosSin(double(orientation));
+        return CheckedVector(position.x + r.cosine * p.x - r.sine * p.y, position.y + r.sine * p.x + r.cosine * p.y);
+    }
+
+    Vector2 RigidBody::GetLocalPoint(const Vector2& p) const {
+        const Detail::CosSin r = Detail::CachedCosSin(double(orientation));
+        const double x = static_cast<double>(p.x) - position.x, y = static_cast<double>(p.y) - position.y;
+        return CheckedVector(r.cosine * x + r.sine * y, r.cosine * y - r.sine * x);
+    }
+
     Vector2 RigidBody::GetForce() const {
         return force;
     }
@@ -473,6 +637,7 @@ namespace PhysicsEngine {
     }
 
     bool RigidBody::CanCollideWith(const RigidBody& other) const {
+        if (collisionGroup != 0 && collisionGroup == other.collisionGroup) return collisionGroup > 0;
         return (collisionCategoryBits & other.collisionMaskBits) != 0u
             && (other.collisionCategoryBits & collisionMaskBits) != 0u;
     }

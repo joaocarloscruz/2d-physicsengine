@@ -332,10 +332,20 @@ bool ContactSolverDetail::SolveNormalBlock(ContactConstraint &c) {
     return PhysicsEngine::SolveNormalBlock(c,points);
 }
 
+ContactSettings DefaultContactSettings(const RigidBody &a, const RigidBody &b) {
+    ContactSettings s;
+    s.staticFriction = CheckedFloat(std::sqrt(double(a.material.staticFriction) * b.material.staticFriction));
+    s.dynamicFriction = CheckedFloat(std::sqrt(double(a.material.dynamicFriction) * b.material.dynamicFriction));
+    s.restitution = std::max(a.material.restitution, b.material.restitution);
+    s.surfaceSpeed = CheckedFloat(double(a.GetSurfaceSpeed()) + b.GetSurfaceSpeed());
+    return s;
+}
+
 ContactConstraint CollisionResolver::PrepareConstraint(const CollisionManifold &m,
                                                        ContactImpulseCache &cache,
                                                        const SimulationConfig &config,
-                                                       bool configValidated) {
+                                                       bool configValidated,
+                                                       const ContactSettings *settings) {
     ContactConstraint c;
     if (!m.hasCollision || !m.A || !m.B) {
         cache = ContactImpulseCache{};
@@ -346,13 +356,16 @@ ContactConstraint CollisionResolver::PrepareConstraint(const CollisionManifold &
     SynchronizeCache(m, cache);
     c.bodyA = m.A;
     c.bodyB = m.B;
+    c.partA = m.partA;
+    c.partB = m.partB;
     c.normal = m.normal;
     c.tangent = ContactTangent(m.normal);
     c.pointCount = cache.contactCount;
-    c.staticFriction = CheckedFloat(
-        std::sqrt(double(m.A->material.staticFriction) * m.B->material.staticFriction));
-    c.dynamicFriction = CheckedFloat(
-        std::sqrt(double(m.A->material.dynamicFriction) * m.B->material.dynamicFriction));
+    const ContactSettings own = settings ? *settings : DefaultContactSettings(*m.A, *m.B);
+    c.staticFriction = own.staticFriction;
+    c.dynamicFriction = own.dynamicFriction;
+    c.restitution = own.restitution;
+    c.surfaceSpeed = own.surfaceSpeed;
     c.positionCorrectionFactor = config.positionCorrectionFactor;
     c.penetrationSlop = config.penetrationSlop;
     c.maxPositionCorrection = config.maxPositionCorrection;
@@ -378,8 +391,7 @@ ContactConstraint CollisionResolver::PrepareConstraint(const CollisionManifold &
                         .dot(c.normal));
         if (normalVelocity < -config.restitutionVelocityThreshold)
             p.velocityBias =
-                Checked(-double(std::max(m.A->material.restitution, m.B->material.restitution)) *
-                        normalVelocity);
+                Checked(-double(c.restitution) * normalVelocity);
     }
     return c;
 }
@@ -431,7 +443,7 @@ void CollisionResolver::SolveVelocity(ContactConstraint &c) {
             PublishImpulse(c, p, i, {normal, p.impulse.tangent});
         }
         relative = PointVelocity(c.bodyB, worldPoint) - PointVelocity(c.bodyA, worldPoint);
-        const double tangentVelocity = Checked(relative.dot(c.tangent));
+        const double tangentVelocity = Checked(relative.dot(c.tangent) + c.surfaceSpeed);
         bool solveTangent = std::abs(tangentVelocity) > c.velocityTolerance;
         if (block)
             solveTangent = solveTangent || std::abs(p.impulse.tangent) >
@@ -771,7 +783,7 @@ void CollisionResolver::SolveSubstep(ContactConstraint &c, double inverseSubstep
     for (std::uint8_t i = 0; i < c.pointCount; ++i) {
         auto &p = c.points[i];
         const DVector ra = LeverA(p), rb = LeverB(p);
-        const double tangentVelocity = Checked((LeverVelocity(b, rb) - LeverVelocity(a, ra)).dot(t));
+        const double tangentVelocity = Checked((LeverVelocity(b, rb) - LeverVelocity(a, ra)).dot(t) + c.surfaceSpeed);
         const double maximumStatic = Checked(p.impulse.normal * c.staticFriction);
         if (!(std::abs(tangentVelocity) > c.velocityTolerance) && std::abs(p.impulse.tangent) <= maximumStatic)
             continue;

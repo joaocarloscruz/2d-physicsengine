@@ -5,6 +5,7 @@
 #include "physics/core/collisions/narrow_phase/collision_capsule.h"
 #include "physics/core/shape.h"
 #include "physics/core/rigidbody.h"
+#include "part_collision.h"
 #include <vector>
 #include <algorithm>
 
@@ -19,20 +20,25 @@ namespace PhysicsEngine {
         {
             CollisionCircleCircle,    // Circle vs Circle
             CollisionCirclePolygon,   // Circle vs Polygon
-            CollisionCircleCapsule    // Circle vs Capsule
+            CollisionCircleCapsule,   // Circle vs Capsule
+            nullptr                   // Compounds are split into parts first
         },
         // POLYGON
         {
             nullptr,                  // Polygon vs Circle (Handled by swap)
             CollisionPolygonPolygon,  // Polygon vs Polygon
-            CollisionPolygonCapsule   // Polygon vs Capsule
+            CollisionPolygonCapsule,  // Polygon vs Capsule
+            nullptr
         },
         // CAPSULE
         {
             nullptr,                  // Capsule vs Circle (Handled by swap)
             nullptr,                  // Capsule vs Polygon (Handled by swap)
-            CollisionCapsuleCapsule   // Capsule vs Capsule
-        }
+            CollisionCapsuleCapsule,  // Capsule vs Capsule
+            nullptr
+        },
+        // COMPOUND
+        {nullptr, nullptr, nullptr, nullptr}
     };
 
     CollisionManifold CheckCollision(RigidBody* a, RigidBody* b) {
@@ -42,6 +48,22 @@ namespace PhysicsEngine {
     CollisionManifold CheckCollision(RigidBody* a, RigidBody* b, float margin) {
         if (a->IsStatic() && b->IsStatic()) {
             return {};
+        }
+        return Detail::CheckShapes(a, b, margin);
+    }
+
+    CollisionManifold Detail::CheckShapes(RigidBody* a, RigidBody* b, float margin) {
+        const std::size_t partsA = a->GetPartCount(), partsB = b->GetPartCount();
+        if (a->IsCompound() || b->IsCompound()) {
+            // The deepest of the part pairs stands for the whole pair.
+            CollisionManifold deepest;
+            for (std::size_t i = 0; i < partsA; ++i)
+                for (std::size_t j = 0; j < partsB; ++j) {
+                    const CollisionManifold manifold = CheckParts(a, i, b, j, margin);
+                    if (manifold.hasCollision && (!deepest.hasCollision || manifold.penetration > deepest.penetration))
+                        deepest = manifold;
+                }
+            return deepest;
         }
 
         const bool swapped = a->shape->type > b->shape->type;
@@ -69,5 +91,18 @@ namespace PhysicsEngine {
         }
 
         return {};
+    }
+
+    CollisionManifold Detail::CheckParts(RigidBody* a, std::size_t partA, RigidBody* b, std::size_t partB, float margin) {
+        RigidBody* const shapeA = PartBody(*a, partA);
+        RigidBody* const shapeB = PartBody(*b, partB);
+        CollisionManifold manifold = CheckShapes(shapeA, shapeB, margin);
+        if (!manifold.hasCollision) return manifold;
+        const bool swapped = manifold.A == shapeB;
+        manifold.A = swapped ? b : a;
+        manifold.B = swapped ? a : b;
+        manifold.partA = static_cast<std::uint16_t>(swapped ? partB : partA);
+        manifold.partB = static_cast<std::uint16_t>(swapped ? partA : partB);
+        return manifold;
     }
 }

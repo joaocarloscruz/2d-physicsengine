@@ -35,6 +35,8 @@ protected:
     void warmStart(float factor) override;
     void solveVelocity() override;
     bool solvePosition(float tolerance, float maxCorrection) override;
+    Reaction reactionImpulse() const override;
+    std::vector<double*> solverValues() override { return {&impulseX, &impulseY}; }
 private:
     Vector2 target;
     float frequency, dampingRatio, maxForce;

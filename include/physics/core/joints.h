@@ -1,6 +1,8 @@
 #pragma once
 #include "rigidbody.h"
 #include "types.h"
+#include <limits>
+#include <vector>
 
 namespace PhysicsEngine {
 class IJoint {
@@ -15,10 +17,29 @@ public:
     // and those contacts would fight the joint.
     void setCollideConnected(bool enabled);
     bool getCollideConnected() const { return collideConnected; }
+    // What the joint did to body B in the last step, as a force (N) and a
+    // torque (N m) in the world frame; A felt the opposite.
+    Vector2 getReactionForce() const;
+    float getReactionTorque() const;
+    // The world removes the joint after a step in which its reaction force or
+    // torque passed these, and tells its listeners (onJointBreak). Infinite,
+    // the default, never breaks.
+    void setBreakLimits(float maxForce, float maxTorque = std::numeric_limits<float>::infinity());
+    float getBreakForce() const { return breakForce; }
+    float getBreakTorque() const { return breakTorque; }
+    // The solver's memory between steps, for World::saveState.
+    struct SolverState { std::vector<double> values; int substeps = 1; float duration = 0; };
 protected:
     friend class World;
     IJoint(RigidBodyPtr a, RigidBodyPtr b, Vector2 localAnchorA, Vector2 localAnchorB);
     virtual void prepareStep(float deltaTime);
+    // Impulse of the last solve on B at its anchor, and about it.
+    struct Reaction { struct { double x = 0, y = 0; } linear; double angular = 0; };
+    virtual Reaction reactionImpulse() const { return {}; }
+    // Everything the next step's solve reads from the last one.
+    virtual std::vector<double*> solverValues() { return {}; }
+    SolverState saveSolverState();
+    void restoreSolverState(const SolverState& state);
     virtual bool preventsSleeping() const { return false; }
     // Reapplies the previous step's accumulated impulses, scaled by factor,
     // before the velocity iterations. Without it every step rebuilds the
@@ -69,6 +90,8 @@ protected:
     Vector2 localA, localB;
     bool collideConnected = false;
     int impulseSubsteps = 1;
+    float reactionDuration = 0;
+    float breakForce = std::numeric_limits<float>::infinity(), breakTorque = std::numeric_limits<float>::infinity();
     struct Motion { Vector2 velocityA, velocityB; double angularA = 0, angularB = 0; };
     Motion startMotion; // velocities at prepareStep, before the step's loads
 };
@@ -109,11 +132,15 @@ protected:
     void warmStartKick(float factor) override;
     void solveKick() override;
     void finishSwing() override;
+    Reaction reactionImpulse() const override;
+    std::vector<double*> solverValues() override {
+        return {&impulse, &driftImpulse, &startSpeed, &springImpulse, &lowerImpulse, &upperImpulse, &warmStartable};
+    }
 private:
     bool projectPosition(float tolerance, float maxCorrection, float allowance);
     bool rigid() const { return springFrequency == 0 && minLength == maxLength; }
     float length;
-    bool warmStartable = false;
+    double warmStartable = 0; // 1 once there is an impulse to start from
     double impulse = 0; // along the A-to-B anchor direction
     double driftImpulse = 0; // first half of a RATTLE step
     double startSpeed = 0;   // anchor speed before the step's loads
@@ -157,6 +184,11 @@ protected:
     void solveDrift() override;
     void warmStartKick(float factor) override;
     void finishSwing() override;
+    Reaction reactionImpulse() const override;
+    std::vector<double*> solverValues() override {
+        return {&motorImpulse, &lowerImpulse, &upperImpulse, &lockImpulse, &pointImpulseX, &pointImpulseY,
+                &driftImpulseX, &driftImpulseY};
+    }
 private:
     bool projectPosition(float tolerance, float maxCorrection, float allowance);
     bool motorEnabled = false;

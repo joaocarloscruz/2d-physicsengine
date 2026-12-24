@@ -6,6 +6,8 @@
 #include "physics/core/collisions/continuous_collision.h"
 #include "collisions/continuous_collision_detail.h"
 #include "collisions/time_of_impact.h"
+#include "collisions/part_collision.h"
+#include "physics/core/compound_shape.h"
 #include "physics/math/matrix2x2.h"
 #include <utility>
 #include <algorithm>
@@ -45,24 +47,34 @@ World::ContactKey World::ContactKey::From(const RigidBody* bodyA, const RigidBod
     return idA < idB ? ContactKey{idA, idB} : ContactKey{idB, idA};
 }
 
+World::ContactKey World::ContactKey::From(const CollisionManifold& manifold) {
+    ContactKey key = From(manifold.A, manifold.B);
+    const bool inOrder = key.first == manifold.A->GetId();
+    const std::uint32_t low = inOrder ? manifold.partA : manifold.partB;
+    const std::uint32_t high = inOrder ? manifold.partB : manifold.partA;
+    key.parts = low << 16 | high;
+    return key;
+}
+
 bool World::ContactKey::contains(std::uint64_t bodyId) const {
     return first == bodyId || second == bodyId;
 }
 
 bool World::ContactKey::operator==(const ContactKey& other) const {
-    return first == other.first && second == other.second;
+    return first == other.first && second == other.second && parts == other.parts;
 }
 
 std::size_t World::ContactKeyHash::operator()(const ContactKey& key) const {
     const std::size_t firstHash = std::hash<std::uint64_t>{}(key.first);
     const std::size_t secondHash = std::hash<std::uint64_t>{}(key.second);
-    return firstHash ^ (secondHash << 1);
+    return firstHash ^ (secondHash << 1) ^ (static_cast<std::size_t>(key.parts) * 0x9E3779B1u);
 }
 
 namespace {
     void CanonicalizeManifold(CollisionManifold& manifold) {
         if (manifold.A->GetId() > manifold.B->GetId()) {
             std::swap(manifold.A, manifold.B);
+            std::swap(manifold.partA, manifold.partB);
             manifold.normal = manifold.normal * -1.0f;
         }
     }
@@ -72,7 +84,8 @@ namespace {
     template <class Events>
     void SortByPair(Events& events, std::size_t first) {
         std::sort(events.begin() + static_cast<std::ptrdiff_t>(first), events.end(), [](const auto& x, const auto& y) {
-            return std::tie(x.event.bodyAId, x.event.bodyBId) < std::tie(y.event.bodyAId, y.event.bodyBId);
+            return std::tie(x.event.bodyAId, x.event.bodyBId, x.event.partA, x.event.partB)
+                < std::tie(y.event.bodyAId, y.event.bodyBId, y.event.partA, y.event.partB);
         });
     }
 
@@ -80,28 +93,60 @@ namespace {
         return pair.first->IsSensor() || pair.second->IsSensor();
     }
 
-    // Category/mask bits, then joints that disable collision between their
-    // bodies. KeySet is World::ContactKeySet.
-    template <class KeySet>
-    bool PassesFilter(const CollisionPair& pair, const KeySet& jointedPairs) {
-        using Key = typename KeySet::key_type;
-        return pair.first && pair.second && pair.first->CanCollideWith(*pair.second)
-            && (jointedPairs.empty() || !jointedPairs.count(Key::From(pair.first.get(), pair.second.get())));
-    }
-
     // Drops the candidates that do not collide, in place and in order. A pair
     // with exactly one sensor that passes filtering moves to sensorPairs
     // instead: it is tested for overlap after the step and never solved.
-    template <class KeySet>
+    template <class Filter>
     void SplitCandidates(std::vector<CollisionPair>& pairs, std::vector<CollisionPair>& sensorPairs,
-                         const KeySet& jointedPairs) {
+                         const Filter& passes) {
         sensorPairs.clear();
         pairs.erase(std::remove_if(pairs.begin(), pairs.end(), [&](const CollisionPair& pair) {
-            if (!PassesFilter(pair, jointedPairs)) return true;
+            if (!passes(pair)) return true;
             if (!HasSensor(pair)) return false;
             if (pair.first->IsSensor() != pair.second->IsSensor()) sensorPairs.push_back(pair);
             return true;
         }), pairs.end());
+    }
+
+    // One pair of parts of a candidate pair (0 and 0 unless a compound).
+    struct Piece { std::size_t pair; std::uint16_t a, b; };
+    // The part pairs whose bounds come within margin of each other.
+    void AddPieces(const CollisionPair& pair, std::size_t index, float margin, std::vector<Piece>& pieces) {
+        if (!pair.first->IsCompound() && !pair.second->IsCompound()) {
+            pieces.push_back({index, 0, 0});
+            return;
+        }
+        const auto& boundsA = Detail::PartBounds(*pair.first);
+        const auto& boundsB = Detail::PartBounds(*pair.second);
+        for (std::size_t i = 0; i < boundsA.size(); ++i) {
+            AABB grown = boundsA[i];
+            grown.min = grown.min - Vector2{margin, margin};
+            grown.max = grown.max + Vector2{margin, margin};
+            for (std::size_t j = 0; j < boundsB.size(); ++j)
+                if (grown.IsOverlapping(boundsB[j]))
+                    pieces.push_back({index, static_cast<std::uint16_t>(i), static_cast<std::uint16_t>(j)});
+        }
+    }
+    CollisionManifold CheckPiece(const CollisionPair& pair, const Piece& piece, float margin) {
+        if (pair.first->IsStatic() && pair.second->IsStatic()) return {};
+        return Detail::CheckParts(pair.first.get(), piece.a, pair.second.get(), piece.b, margin);
+    }
+
+    // The CCD proxy of one part, in the frame of its body.
+    bool MakePartProxy(const RigidBody& body, std::size_t index, Detail::CcdProxy& proxy) {
+        if (!body.IsCompound()) return Detail::MakeCcdProxy(*body.shape, proxy);
+        const CompoundPart& part = static_cast<const Compound&>(*body.shape).GetParts()[index];
+        if (!Detail::MakeCcdProxy(*part.shape, proxy)) return false;
+        if (proxy.vertices) return true; // polygons are stored placed
+        const double c = std::cos(double(part.angle)), s = std::sin(double(part.angle));
+        proxy.reach = 0;
+        for (std::size_t k = 0; k < proxy.count; ++k) {
+            const Vector2 v = proxy.own[k];
+            proxy.own[k] = {static_cast<float>(part.position.x + c * v.x - s * v.y),
+                            static_cast<float>(part.position.y + s * v.x + c * v.y)};
+            proxy.reach = std::max(proxy.reach, std::hypot(double(proxy.own[k].x), double(proxy.own[k].y)));
+        }
+        return true;
     }
 }
 
@@ -109,7 +154,14 @@ namespace {
 // reused instead of being reallocated and faulted in every step.
 struct World::StepScratch {
     struct Entry { ContactKey key; CollisionManifold manifold; };
-    struct EndContact { ContactKey key; CollisionManifold manifold; const CollisionPair* pair; };
+    std::vector<Piece> pieces;
+    // Index of each candidate pair's first entry, and one past the last.
+    std::vector<std::size_t> firstEntry;
+    static constexpr std::size_t NoEntry = std::numeric_limits<std::size_t>::max();
+    struct EndContact { ContactKey key; CollisionManifold manifold; const CollisionPair* pair; std::size_t entry; };
+    // What each CCD impact did, in the order of advanceCcd's result.
+    struct Impact { double approachSpeed = 0, impulse = 0; };
+    std::vector<Impact> impactReports;
     std::vector<Entry> entries;
     // Narrow-phase result of each candidate pair (stepSpeculative).
     std::vector<CollisionManifold> manifolds;
@@ -127,14 +179,20 @@ struct World::StepScratch {
     std::vector<Vector2> ccdStarts;
     std::vector<float> ccdStartAngles;
     // This step's CCD shapes (advanceCcd builds them, sweepCcdCorrections
-    // reuses them); sweepable is false for a shape CCD cannot represent.
+    // reuses them), one per part, with each body's first part and one past the
+    // last; sweepable is false for a shape CCD cannot represent.
+    std::vector<std::size_t> ccdFirstPart;
     std::vector<Detail::CcdProxy> ccdProxies;
     std::vector<char> ccdSweepable;
 };
 
-namespace {
-// Largest coordinate of the body's outline along a unit direction.
-double Support(const RigidBody& body, const Vector2& direction) {
+double Detail::Support(const RigidBody& body, const Vector2& direction) {
+    if (body.IsCompound()) {
+        double best = -std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < body.GetPartCount(); ++i)
+            best = std::max(best, Support(*PartBody(body, i), direction));
+        return best;
+    }
     const double center = double(body.position.x) * direction.x + double(body.position.y) * direction.y;
     if (body.shape->type == ShapeType::CIRCLE) return center + body.shape->GetRadius();
     const Detail::CosSin rotation = Detail::CachedCosSin(double(body.orientation));
@@ -149,6 +207,9 @@ double Support(const RigidBody& body, const Vector2& direction) {
     for (const auto& v : static_cast<const Polygon&>(*body.shape).getVertices()) best = std::max(best, x * v.x + y * v.y);
     return center + best;
 }
+
+namespace {
+using Detail::Support;
 
 // Whether a world point is inside the polygon grown by tolerance on each face.
 bool NearPolygon(const RigidBody& body, const Vector2& point, double tolerance) {
@@ -189,6 +250,10 @@ std::vector<char> World::seamContacts(const std::vector<CollisionManifold>& mani
     const auto fixedBody = [&](std::size_t m) -> const RigidBody& {
         return manifolds[m].A->IsStatic() ? *manifolds[m].A : *manifolds[m].B;
     };
+    // The part of it that this contact is with.
+    const auto fixedPart = [&](std::size_t m) -> const RigidBody& {
+        return *Detail::PartBody(fixedBody(m), manifolds[m].A->IsStatic() ? manifolds[m].partA : manifolds[m].partB);
+    };
     // Outward from the static body (manifold normals point from A to B).
     const auto outward = [&](std::size_t m) {
         return manifolds[m].A->IsStatic() ? manifolds[m].normal : manifolds[m].normal * -1.0f;
@@ -196,7 +261,7 @@ std::vector<char> World::seamContacts(const std::vector<CollisionManifold>& mani
     for (std::size_t m = 0; m < manifolds.size(); ++m) {
         const CollisionManifold& manifold = manifolds[m];
         if (!manifold.hasCollision || manifold.A->IsStatic() == manifold.B->IsStatic()) continue;
-        if (fixedBody(m).shape->type != ShapeType::POLYGON) continue;
+        if (fixedPart(m).shape->type != ShapeType::POLYGON) continue;
         const std::size_t mover = bodyIndex(manifold.A->IsStatic() ? manifold.B : manifold.A);
         if (last[mover] != none && previous[last[mover]] == none) movers.push_back(mover);
         previous[m] = last[mover];
@@ -209,12 +274,12 @@ std::vector<char> World::seamContacts(const std::vector<CollisionManifold>& mani
             if (seams[support]) continue;
             const RigidBody& floor = fixedBody(support);
             const Vector2 up = outward(support);
-            const double level = Support(floor, up) + tolerance;
+            const double level = Support(fixedPart(support), up) + tolerance;
             surface.assign(1, support);
             // A fast body reaches past the next tile, so grow the surface
             // from neighbour to neighbour.
             for (std::size_t n = 0; n < surface.size(); ++n) {
-                const RigidBody& neighbour = fixedBody(surface[n]);
+                const RigidBody& neighbour = fixedPart(surface[n]);
                 for (std::size_t m = last[mover]; m != none; m = previous[m]) {
                     if (seams[m] || std::find(surface.begin(), surface.end(), m) != surface.end()) continue;
                     const RigidBody& next = fixedBody(m);
@@ -232,7 +297,7 @@ std::vector<char> World::seamContacts(const std::vector<CollisionManifold>& mani
                             || (gap > 0 && (NearPolygon(neighbour, point - side * (0.5f * gap), tolerance)
                                             || NearPolygon(neighbour, point - side * gap, tolerance)));
                     }
-                    if (!near || Support(next, up) > level) continue;
+                    if (!near || Support(fixedPart(m), up) > level) continue;
                     surface.push_back(m);
                     // The same face, continued, stays a contact of its own.
                     if (up.dot(side) <= 0.9999f) seams[m] = 1;
@@ -313,6 +378,7 @@ void World::clearBodies() {
     universalForceRegistry.clear();
     potentialCollisions.clear();
     contactCache.clear();
+    heldPairs.clear();
     touchingCount = 0;
     dispatchEvents();
 }
@@ -365,6 +431,105 @@ void World::removeCollisionListener(ICollisionListener* listener) {
         std::remove(collisionListeners.begin(), collisionListeners.end(), listener),
         collisionListeners.end()
     );
+}
+
+void World::setContactFilter(ContactFilter filter) {
+    requireMutationAllowed();
+    contactFilter = std::move(filter);
+    for (const auto& body : bodies) body->Wake();
+}
+
+void World::setPreSolve(PreSolve callback) {
+    requireMutationAllowed();
+    preSolve = std::move(callback);
+    for (const auto& body : bodies) body->Wake();
+}
+
+std::vector<CollisionEvent> World::getContacts() const {
+    std::vector<CollisionEvent> result;
+    for (const auto& entry : contactEvents) result.push_back(entry.second.event);
+    std::sort(result.begin(), result.end(), [](const CollisionEvent& x, const CollisionEvent& y) {
+        return std::tie(x.bodyAId, x.bodyBId, x.partA, x.partB) < std::tie(y.bodyAId, y.bodyBId, y.partA, y.partB);
+    });
+    return result;
+}
+
+std::vector<CollisionEvent> World::getContacts(const RigidBody& body) const {
+    std::vector<CollisionEvent> result = getContacts();
+    result.erase(std::remove_if(result.begin(), result.end(), [&](const CollisionEvent& event) {
+        return event.bodyAId != body.GetId() && event.bodyBId != body.GetId();
+    }), result.end());
+    return result;
+}
+
+struct WorldState::Data {
+    struct Body {
+        RigidBodyPtr body;
+        Vector2 position, velocity, force, previousPosition;
+        float orientation, angularVelocity, torque, previousOrientation, sleepTime;
+        bool awake, contactWakeRequested;
+    };
+    struct Joint {
+        JointPtr joint;
+        IJoint::SolverState solver;
+    };
+    std::shared_ptr<const char> owner;
+    std::vector<Body> bodies;
+    std::vector<Joint> joints;
+    std::unordered_map<World::ContactKey, World::PendingEvent, World::ContactKeyHash> contactEvents;
+    std::unordered_map<World::ContactKey, World::CachedContact, World::ContactKeyHash> contactCache;
+    World::ContactKeySet heldPairs;
+    std::uint64_t stepStamp, touchingStamp;
+    std::size_t touchingCount;
+};
+
+WorldState World::saveState() const {
+    requireMutationAllowed();
+    auto data = std::make_shared<WorldState::Data>();
+    data->owner = stateOwner;
+    for (const auto& b : bodies)
+        data->bodies.push_back({b, b->position, b->velocity, b->force, b->previousPosition, b->orientation,
+            b->angularVelocity, b->torque, b->previousOrientation, b->sleepTime, b->awake, b->contactWakeRequested});
+    for (const auto& joint : joints) data->joints.push_back({joint, joint->saveSolverState()});
+    data->contactEvents = contactEvents;
+    data->contactCache = contactCache;
+    data->heldPairs = heldPairs;
+    data->stepStamp = stepStamp;
+    data->touchingStamp = touchingStamp;
+    data->touchingCount = touchingCount;
+    WorldState state;
+    state.data = std::move(data);
+    return state;
+}
+
+void World::restoreState(const WorldState& state) {
+    requireMutationAllowed();
+    if (!state.data || state.data->owner != stateOwner)
+        throw std::invalid_argument("World state must come from this world.");
+    const WorldState::Data& data = *state.data;
+    bodies.clear();
+    joints.clear();
+    for (const auto& saved : data.bodies) {
+        RigidBody& b = *saved.body;
+        b.position = saved.position; b.velocity = saved.velocity; b.force = saved.force;
+        b.previousPosition = saved.previousPosition; b.orientation = saved.orientation;
+        b.angularVelocity = saved.angularVelocity; b.torque = saved.torque;
+        b.previousOrientation = saved.previousOrientation; b.sleepTime = saved.sleepTime;
+        b.awake = saved.awake; b.contactWakeRequested = saved.contactWakeRequested;
+        bodies.push_back(saved.body);
+    }
+    for (const auto& saved : data.joints) {
+        saved.joint->restoreSolverState(saved.solver);
+        joints.push_back(saved.joint);
+    }
+    contactEvents = data.contactEvents;
+    contactCache = data.contactCache;
+    heldPairs = data.heldPairs;
+    stepStamp = data.stepStamp;
+    touchingStamp = data.touchingStamp;
+    touchingCount = data.touchingCount;
+    potentialCollisions.clear();
+    pendingEvents.clear();
 }
 
 void World::setBroadPhase(std::unique_ptr<IBroadPhase> bp) {
@@ -434,6 +599,25 @@ void ApplyContactDisplacement(const std::vector<ContactConstraint*>& contacts,
         body->position = {static_cast<float>(x), static_cast<float>(y)};
         body->orientation = static_cast<float>(angle);
     }
+}
+}
+
+namespace {
+// Relative velocity of a constraint's points along its normal and tangent.
+struct PointSpeeds { double normal[2]{}, tangent[2]{}; };
+PointSpeeds MeasureSpeeds(const ContactConstraint& c) {
+    PointSpeeds speeds;
+    const RigidBody &a = *c.bodyA, &b = *c.bodyB;
+    for (std::uint8_t i = 0; i < c.pointCount; ++i) {
+        const auto& p = c.points[i];
+        const double x = (double(b.velocity.x) - b.angularVelocity * p.leverB[1])
+            - (double(a.velocity.x) - a.angularVelocity * p.leverA[1]);
+        const double y = (double(b.velocity.y) + b.angularVelocity * p.leverB[0])
+            - (double(a.velocity.y) + a.angularVelocity * p.leverA[0]);
+        speeds.normal[i] = x * c.normal.x + y * c.normal.y;
+        speeds.tangent[i] = x * c.tangent.x + y * c.tangent.y;
+    }
+    return speeds;
 }
 }
 
@@ -587,6 +771,10 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
     for (const auto& joint : joints)
         if (!joint->getCollideConnected())
             jointedPairs.insert(ContactKey::From(joint->getBodyA().get(), joint->getBodyB().get()));
+    findPassingPairs();
+    resolvedContacts.clear();
+    heldNow.clear();
+    if (scratch) scratch->impactReports.clear();
     std::vector<CollisionManifold> impacts;
     // A published strategy plan is an end-of-step state with its contact
     // already closed at the integrated pose, which only fits the legacy order.
@@ -643,13 +831,19 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
             potentialCollisions.size()
         );
         if (!scratch) scratch = std::make_unique<StepScratch>();
-        SplitCandidates(potentialCollisions, scratch->sensorPairs, jointedPairs);
+        SplitCandidates(potentialCollisions, scratch->sensorPairs, [&](const CollisionPair& pair) { return passesFilter(pair); });
+        addKinematicSensorPairs(scratch->sensorPairs);
         statistics.narrowPhaseCandidateCount = static_cast<std::uint32_t>(
             potentialCollisions.size() + scratch->sensorPairs.size()
         );
 
         std::vector<ContactConstraint> constraints;
-        constraints.reserve(potentialCollisions.size());
+        auto &pieces = scratch->pieces;
+        pieces.clear();
+        for (std::size_t p = 0; p < potentialCollisions.size(); ++p)
+            AddPieces(potentialCollisions[p], p, 0, pieces);
+        constraints.reserve(pieces.size());
+        std::vector<std::pair<ContactKey, double>> reports; // approach speed of each constraint
         ContactConstraint *integratedConstraint = nullptr;
         const auto isClosed = [&](const CollisionPair &pair) {
             return integratedPlan && integrationPlan.closedContact &&
@@ -660,25 +854,28 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
         };
         auto &manifolds = scratch->manifolds;
         manifolds.clear();
-        for (const auto &pair : potentialCollisions)
-            manifolds.push_back(isClosed(pair) ? integrationPlan.manifold
-                                               : CheckCollision(pair.first.get(), pair.second.get()));
+        for (const Piece &piece : pieces) {
+            const auto &pair = potentialCollisions[piece.pair];
+            manifolds.push_back(isClosed(pair) ? integrationPlan.manifold : CheckPiece(pair, piece, 0));
+        }
         // Experimental integration strategies own their contacts.
         const std::vector<char> seams = strategy ? std::vector<char>(manifolds.size(), 0) : seamContacts(manifolds);
-        for (std::size_t p = 0; p < potentialCollisions.size(); ++p) {
-            const auto &pair = potentialCollisions[p];
+        for (std::size_t p = 0; p < pieces.size(); ++p) {
+            const auto &pair = potentialCollisions[pieces[p].pair];
             const bool closed = isClosed(pair);
             CollisionManifold manifold = manifolds[p];
             if (!manifold.hasCollision || seams[p]) {
                 continue;
             }
+            CanonicalizeManifold(manifold);
+            ContactSettings settings;
+            if (!resolveContact(manifold, settings)) continue;
 
             statistics.resolvedContactCount += std::max<std::uint32_t>(
                 manifold.contactCount,
                 1
             );
-            CanonicalizeManifold(manifold);
-            const ContactKey key = ContactKey::From(manifold.A, manifold.B);
+            const ContactKey key = ContactKey::From(manifold);
             auto [contact, inserted] = contactCache.try_emplace(key);
             contact->second.keptStep = stamp;
             auto& cache = contact->second.impulses;
@@ -700,8 +897,14 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
                 manifold,
                 cache,
                 simulationConfig,
-                true
+                true,
+                &settings
             ));
+            double approaching = 0;
+            const PointSpeeds closingSpeeds = MeasureSpeeds(constraints.back());
+            for (std::uint8_t i = 0; i < constraints.back().pointCount; ++i)
+                approaching = std::max(approaching, -closingSpeeds.normal[i]);
+            reports.emplace_back(key, approaching);
             // Impulses cached by a substepped solve are per substep.
             CollisionResolver::MatchImpulseSubsteps(constraints.back(), 1);
             if (closed) integratedConstraint = &constraints.back();
@@ -794,19 +997,26 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
             }
         }
         if (useCcd) sweepCcdCorrections(deltaTime);
+        for (std::size_t c = 0; c < constraints.size(); ++c) {
+            double impulse = 0;
+            for (std::uint8_t i = 0; i < constraints[c].pointCount; ++i) impulse += constraints[c].points[i].impulse.normal;
+            reportImpact(reports[c].first, reports[c].second, impulse);
+        }
     }
 
     // A transient swept impact also participates in the lifecycle, even when
     // its bodies have separated again by the end of this step.
-    for (auto manifold : impacts) {
+    for (std::size_t n = 0; n < impacts.size(); ++n) {
+        auto manifold = impacts[n];
         CanonicalizeManifold(manifold);
-        const auto key = ContactKey::From(manifold.A, manifold.B);
+        const auto key = ContactKey::From(manifold);
         RigidBodyPtr bodyA, bodyB;
         for (const auto& body : bodies) {
             if (body.get() == manifold.A) bodyA = body;
             if (body.get() == manifold.B) bodyB = body;
         }
         publishContact(key, manifold, bodyA, bodyB, true);
+        reportImpact(key, scratch->impactReports[n].approachSpeed, scratch->impactReports[n].impulse);
     }
     // Sensor overlaps at the end-of-step poses. Only a real overlap counts:
     // no speculative margin, no touch tolerance. Sensor pairs never enter the
@@ -814,8 +1024,10 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
     if (scratch) {
         auto& sensorPairs = scratch->sensorPairs;
         for (const auto& pair : sensorPairs) {
-            CollisionManifold manifold = CheckCollision(pair.first.get(), pair.second.get());
+            CollisionManifold manifold = Detail::CheckShapes(pair.first.get(), pair.second.get(), 0);
             if (!manifold.hasCollision) continue;
+            // One overlap per pair of bodies, whichever parts are in it.
+            manifold.partA = manifold.partB = 0;
             CanonicalizeManifold(manifold);
             publishContact(ContactKey::From(manifold.A, manifold.B), manifold, pair.first, pair.second, false);
         }
@@ -848,6 +1060,7 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
     for (auto it = contactEvents.begin(); it != contactEvents.end();) {
         if (it->second.activeStep != stamp) {
             it->second.phase = EventPhase::End;
+            it->second.event.approachSpeed = it->second.event.impulse = 0;
             pendingEvents.push_back(it->second);
             it = contactEvents.erase(it);
         } else {
@@ -855,6 +1068,8 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
         }
     }
     SortByPair(pendingEvents, firstEnd);
+    std::swap(heldPairs, heldNow);
+    breakJoints();
     dispatchEvents();
     return integratedPlan;
 }
@@ -883,22 +1098,6 @@ float StateFloat(double value) {
 }
 
 namespace {
-// Relative velocity of a constraint's points along its normal and tangent.
-struct PointSpeeds { double normal[2]{}, tangent[2]{}; };
-PointSpeeds MeasureSpeeds(const ContactConstraint& c) {
-    PointSpeeds speeds;
-    const RigidBody &a = *c.bodyA, &b = *c.bodyB;
-    for (std::uint8_t i = 0; i < c.pointCount; ++i) {
-        const auto& p = c.points[i];
-        const double x = (double(b.velocity.x) - b.angularVelocity * p.leverB[1])
-            - (double(a.velocity.x) - a.angularVelocity * p.leverA[1]);
-        const double y = (double(b.velocity.y) + b.angularVelocity * p.leverB[0])
-            - (double(a.velocity.y) + a.angularVelocity * p.leverA[0]);
-        speeds.normal[i] = x * c.normal.x + y * c.normal.y;
-        speeds.tangent[i] = x * c.tangent.x + y * c.tangent.y;
-    }
-    return speeds;
-}
 // Work the constraint's impulses did on its bodies while the speeds of its
 // points went from before to after: the kinetic energy they added, in the
 // frame of a static body. Negative when the contact took energy out.
@@ -1008,7 +1207,8 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                                 : broadPhase->FindSpeculativeCollisions(bodies, margins);
     statistics.broadPhaseCandidateCount = static_cast<std::uint32_t>(potentialCollisions.size());
     if (!scratch) scratch = std::make_unique<StepScratch>();
-    SplitCandidates(potentialCollisions, scratch->sensorPairs, jointedPairs);
+    SplitCandidates(potentialCollisions, scratch->sensorPairs, [&](const CollisionPair& pair) { return passesFilter(pair); });
+    addKinematicSensorPairs(scratch->sensorPairs);
     statistics.narrowPhaseCandidateCount = static_cast<std::uint32_t>(
         potentialCollisions.size() + scratch->sensorPairs.size());
 
@@ -1033,20 +1233,33 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     auto& manifolds = scratch->manifolds;
     manifolds.clear();
     manifolds.reserve(potentialCollisions.size());
-    for (const auto& pair : potentialCollisions) {
+    auto& pieces = scratch->pieces;
+    pieces.clear();
+    for (std::size_t n = 0; n < potentialCollisions.size(); ++n) {
+        const auto& pair = potentialCollisions[n];
         // CCD sweeps these pairs exactly; they only get the fixed allowance.
         const float margin = deltaTime <= 0 ? 0.0f : ccdSweeps(*pair.first, *pair.second)
             ? float(4.0 * config.penetrationSlop)
             : margins[bodyIndex(pair.first.get())] + margins[bodyIndex(pair.second.get())];
-        manifolds.push_back(margin > 0 ? CheckCollision(pair.first.get(), pair.second.get(), margin)
-                                       : CheckCollision(pair.first.get(), pair.second.get()));
-        if (manifolds.back().hasCollision) CanonicalizeManifold(manifolds.back());
+        const std::size_t first = pieces.size();
+        AddPieces(pair, n, std::max(margin, 0.0f), pieces);
+        for (std::size_t p = first; p < pieces.size(); ++p) {
+            manifolds.push_back(CheckPiece(pair, pieces[p], std::max(margin, 0.0f)));
+            if (manifolds.back().hasCollision) CanonicalizeManifold(manifolds.back());
+        }
     }
+    auto& firstEntry = scratch->firstEntry;
+    firstEntry.assign(potentialCollisions.size() + 1, 0);
+    std::vector<float> approachSpeeds; // of each entry, before the step's loads
+    approachSpeeds.reserve(pieces.size());
+    constraints.reserve(pieces.size()); // the solve points into it
     const std::vector<char> seams = seamContacts(manifolds);
     for (std::size_t m = 0; m < manifolds.size(); ++m) {
         const CollisionManifold& manifold = manifolds[m];
         if (!manifold.hasCollision || seams[m]) continue;
-        const ContactKey key = ContactKey::From(manifold.A, manifold.B);
+        ContactSettings settings;
+        if (!resolveContact(manifold, settings)) continue;
+        const ContactKey key = ContactKey::From(manifold);
         auto [contact, inserted] = contactCache.try_emplace(key);
         contact->second.keptStep = stepStamp;
         auto& cache = contact->second.impulses;
@@ -1056,8 +1269,18 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                 cache.contacts[i].impulse.tangent *= config.warmStartFactor;
             }
         }
-        constraints.push_back(CollisionResolver::PrepareConstraint(manifold, cache, config, true));
+        constraints.push_back(CollisionResolver::PrepareConstraint(manifold, cache, config, true, &settings));
         auto& c = constraints.back();
+        double approaching = 0;
+        for (std::uint8_t i = 0; i < c.pointCount; ++i) {
+            const auto along = [&](const RigidBody* body, const double (&r)[2]) {
+                const auto& s = start[bodyIndex(body)];
+                const Vector2 v = body->IsStatic() || integrated[bodyIndex(body)] ? s.velocity : body->velocity;
+                const double w = s.angularVelocity;
+                return (double(v.x) - w * r[1]) * c.normal.x + (double(v.y) + w * r[0]) * c.normal.y;
+            };
+            approaching = std::max(approaching, along(c.bodyA, c.points[i].leverA) - along(c.bodyB, c.points[i].leverB));
+        }
         std::array<double, 2> bounce{0.0, 0.0};
         bool closes = false;
         for (std::uint8_t i = 0; deltaTime > 0 && i < c.pointCount; ++i) {
@@ -1090,16 +1313,23 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                 const double gap = -double(p.penetration);
                 const double hit = std::max(-std::sqrt(std::max(
                     startVelocity * startVelocity - 2 * acceleration * gap, 0.0)), normalVelocity);
-                const double restitution = std::max(c.bodyA->material.restitution, c.bodyB->material.restitution);
-                if (hit < -config.restitutionVelocityThreshold) bounce[i] = -restitution * hit;
+                if (hit < -config.restitutionVelocityThreshold) bounce[i] = -double(c.restitution) * hit;
             }
             p.velocityBias = speculative;
         }
         bounces.push_back(bounce);
         entries.push_back({key, manifold});
+        ++firstEntry[pieces[m].pair + 1];
+        approachSpeeds.push_back(static_cast<float>(approaching));
         touchingStart.push_back(manifold.penetration >= -touchTolerance);
         closing.push_back(closes);
     }
+    std::partial_sum(firstEntry.begin(), firstEntry.end(), firstEntry.begin());
+    std::vector<double> stepImpulses(constraints.size(), 0); // summed normal impulse of the step
+    const auto addImpulses = [&](const ContactConstraint* c) {
+        auto& sum = stepImpulses[static_cast<std::size_t>(c - constraints.data())];
+        for (std::uint8_t i = 0; i < c->pointCount; ++i) sum += c->points[i].impulse.normal;
+    };
 
     // An awake body about to reach a sleeping one this step wakes it now.
     // Waiting for the touching contact would let the gap close unopposed and
@@ -1373,7 +1603,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                 for (auto* c : groups[g].contacts)
                     CollisionResolver::SolveSubstep(*c, inverseSubstep, softness, config.contactPushSpeed,
                                                     false, gapRows);
-                for (const auto* c : groups[g].contacts) afterSolve(c);
+                for (const auto* c : groups[g].contacts) { afterSolve(c); addImpulses(c); }
             }
         }
     }
@@ -1455,7 +1685,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
             for (const auto& joint : group.joints) joint->solveVelocity();
             for (auto* c : group.contacts) CollisionResolver::SolveVelocity(*c);
         }
-        for (const auto* c : group.contacts) afterSolve(c);
+        for (const auto* c : group.contacts) { afterSolve(c); addImpulses(c); }
     }
 
     // Position update. A solver velocity change no larger than the step's
@@ -1526,6 +1756,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         if (c.pointCount < 2 || largest <= 0) break;
         }
         if (changes[0] == 0 && changes[1] == 0) continue;
+        stepImpulses[j] += changes[0] + changes[1];
         const BodyMotion afterA(*c.bodyA), afterB(*c.bodyB);
         // Kinetic energy that part of the bounce adds.
         const auto gain = [&](double part) {
@@ -1547,6 +1778,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         const double budget = std::max(-work[j], 0.0), all = gain(1);
         if (all <= budget * (1 + BounceTolerance)) continue;
         const double part = BounceFraction(budget, gain(0.5), all);
+        stepImpulses[j] -= (1 - part) * (changes[0] + changes[1]);
         for (const auto& [body, from, to] : {std::tuple<RigidBody*, const BodyMotion*, const BodyMotion*>{
                  c.bodyA, &beforeA, &afterA}, {c.bodyB, &beforeB, &afterB}}) {
             if (body->IsStatic()) continue;
@@ -1570,52 +1802,51 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     // as the legacy order did. The start-of-step manifold has done its job
     // (the velocity solve); for spinning bodies its normal and points are
     // stale.
-    // Entry of each start-of-step key; only pairs where nothing moved need
-    // it, so it is built on first use.
-    std::unordered_map<ContactKey, std::size_t, ContactKeyHash> entryOf;
-    bool entryOfBuilt = false;
+    // The start-of-step entry of a contact of candidate pair n, if any.
+    const auto entryOf = [&](std::size_t n, const ContactKey& key) {
+        for (std::size_t j = firstEntry[n]; j < firstEntry[n + 1]; ++j)
+            if (entries[j].key == key) return j;
+        return StepScratch::NoEntry;
+    };
     auto& ended = scratch->ended;
     auto& endCaches = scratch->endCaches;
     auto& endConstraints = scratch->endConstraints;
     ended.clear();
     endCaches.clear();
     endConstraints.clear();
-    ended.reserve(potentialCollisions.size());
-    endCaches.reserve(potentialCollisions.size());
-    endConstraints.reserve(potentialCollisions.size());
     std::vector<std::vector<ContactConstraint*>> positionContacts(groups.size());
     manifolds.clear();
-    for (const auto& pair : potentialCollisions) {
-        manifolds.emplace_back();
-        RigidBody* a = pair.first.get();
-        RigidBody* b = pair.second.get();
-        if (!a->IsAwake() && !b->IsAwake()) continue;
-        CollisionManifold& manifold = manifolds.back();
-        manifold = CheckCollision(a, b, touchTolerance);
-        if (manifold.hasCollision && manifold.penetration < -touchTolerance) manifold.hasCollision = false;
-        if (manifold.hasCollision) CanonicalizeManifold(manifold);
-    }
-    const std::vector<char> endSeams = seamContacts(manifolds);
-    for (std::size_t m = 0; m < potentialCollisions.size(); ++m) {
-        const auto& pair = potentialCollisions[m];
-        RigidBody* a = pair.first.get();
-        RigidBody* b = pair.second.get();
-        const bool moving = a->IsAwake() || b->IsAwake();
-        if (!moving) {
-            // Nothing moved: a sleeping contact keeps its start-of-step manifold.
-            if (!entryOfBuilt) {
-                for (std::size_t j = 0; j < entries.size(); ++j) entryOf.emplace(entries[j].key, j);
-                entryOfBuilt = true;
-            }
-            const auto key = ContactKey::From(a, b);
-            const auto found = entryOf.find(key);
-            if (found != entryOf.end() && touchingStart[found->second])
-                ended.push_back({key, entries[found->second].manifold, &pair});
+    pieces.clear();
+    for (std::size_t n = 0; n < potentialCollisions.size(); ++n) {
+        const auto& pair = potentialCollisions[n];
+        const std::size_t first = pieces.size();
+        if (!pair.first->IsAwake() && !pair.second->IsAwake()) {
+            // Nothing moved: sleeping contacts keep their start-of-step manifolds.
+            for (std::size_t j = firstEntry[n]; j < firstEntry[n + 1]; ++j)
+                if (touchingStart[j]) ended.push_back({entries[j].key, entries[j].manifold, &pair, j});
             continue;
         }
+        AddPieces(pair, n, touchTolerance, pieces);
+        for (std::size_t p = first; p < pieces.size(); ++p) {
+            manifolds.push_back(CheckPiece(pair, pieces[p], touchTolerance));
+            CollisionManifold& manifold = manifolds.back();
+            if (manifold.hasCollision && manifold.penetration < -touchTolerance) manifold.hasCollision = false;
+            if (manifold.hasCollision) CanonicalizeManifold(manifold);
+        }
+    }
+    endCaches.reserve(pieces.size()); // the constraints point into it
+    endConstraints.reserve(pieces.size());
+    const std::vector<char> endSeams = seamContacts(manifolds);
+    for (std::size_t m = 0; m < pieces.size(); ++m) {
+        const auto& pair = potentialCollisions[pieces[m].pair];
+        RigidBody* a = pair.first.get();
+        RigidBody* b = pair.second.get();
         const CollisionManifold& manifold = manifolds[m];
         if (!manifold.hasCollision || endSeams[m]) continue;
-        ended.push_back({ContactKey::From(manifold.A, manifold.B), manifold, &pair});
+        ContactSettings settings;
+        if (!resolveContact(manifold, settings)) continue;
+        const ContactKey key = ContactKey::From(manifold);
+        ended.push_back({key, manifold, &pair, entryOf(pieces[m].pair, key)});
         const RigidBody* dynamic = a->IsAwake() ? a : b;
         const RigidBody* other = dynamic == a ? b : a;
         if (!other->IsStatic() && !other->IsAwake()) continue; // Woken next step via its Begin event.
@@ -1626,7 +1857,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         if (group == none && !other->IsStatic()) group = groupOfRoot[root(islandOf(other))];
         if (group == none) continue;
         endCaches.emplace_back();
-        endConstraints.push_back(CollisionResolver::PrepareConstraint(manifold, endCaches.back(), config, true));
+        endConstraints.push_back(CollisionResolver::PrepareConstraint(manifold, endCaches.back(), config, true, &settings));
         positionContacts[group].push_back(&endConstraints.back());
     }
 
@@ -1682,13 +1913,118 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         }
         statistics.resolvedContactCount += std::max<std::uint32_t>(manifold.contactCount, 1);
         publishContact(contact.key, manifold, contact.pair->first, contact.pair->second, false);
+        if (contact.entry != StepScratch::NoEntry)
+            reportImpact(contact.key, approachSpeeds[contact.entry], stepImpulses[contact.entry]);
     }
 }
 
 bool World::pairCollides(const CollisionPair& pair) const {
     // Sensor pairs never become contacts or CCD sweeps; SplitCandidates
     // routes them to the end-of-step overlap test instead.
-    return PassesFilter(pair, jointedPairs) && !HasSensor(pair);
+    return passesFilter(pair) && !HasSensor(pair);
+}
+
+bool World::passesFilter(const CollisionPair& pair) const {
+    if (!pair.first || !pair.second || !pair.first->CanCollideWith(*pair.second)) return false;
+    if (!jointedPairs.empty() || !passingPairs.empty()) {
+        const ContactKey key = ContactKey::From(pair.first.get(), pair.second.get());
+        if (jointedPairs.count(key) || passingPairs.count(key)) return false;
+    }
+    return !contactFilter || contactFilter(*pair.first, *pair.second);
+}
+
+void World::findPassingPairs() {
+    passingPairs.clear();
+    // A body rests a little inside what holds it up, so it counts as above
+    // the platform down to two slops below its face. Once held up it stays
+    // so until the contact ends, however deep a load presses it.
+    const double tolerance = std::max(2.0 * simulationConfig.penetrationSlop, 1e-4);
+    for (const auto& platform : bodies) {
+        if (!platform->IsOneWay() || platform->IsSensor()) continue;
+        const Vector2 up = platform->GetWorldVector(platform->GetOneWayNormal());
+        const double face = Support(*platform, up);
+        for (const auto& other : bodies) {
+            if (other == platform || other->IsSensor() || (platform->IsStatic() && other->IsStatic())) continue;
+            const ContactKey key = ContactKey::From(platform.get(), other.get());
+            if (!other->IgnoresOneWay()
+                && (heldPairs.count(key) || -Support(*other, up * -1.0f) >= face - tolerance)) continue;
+            passingPairs.insert(key);
+        }
+    }
+}
+
+bool World::resolveContact(const CollisionManifold& manifold, ContactSettings& settings) {
+    const bool oneWay = manifold.A->IsOneWay() || manifold.B->IsOneWay();
+    for (const RigidBody* platform : {manifold.A, manifold.B}) {
+        if (!platform->IsOneWay()) continue;
+        // Its ends and its underside never block, only its face.
+        const Vector2 outward = platform == manifold.A ? manifold.normal : manifold.normal * -1.0f;
+        if (outward.dot(platform->GetWorldVector(platform->GetOneWayNormal())) < 0.5f) return false;
+    }
+    if (preSolve) {
+        const auto [known, inserted] = resolvedContacts.try_emplace(ContactKey::From(manifold));
+        if (inserted) {
+            ContactSettings chosen = DefaultContactSettings(*manifold.A, *manifold.B);
+            preSolve(manifold, chosen);
+            const auto valid = [](float value) { return std::isfinite(value) && value >= 0; };
+            if (!valid(chosen.staticFriction) || !valid(chosen.dynamicFriction) || !valid(chosen.restitution)
+                || chosen.restitution > 1 || !std::isfinite(chosen.surfaceSpeed))
+                throw std::invalid_argument("Pre-solve contact settings are invalid.");
+            known->second = chosen;
+        }
+        settings = known->second;
+    } else {
+        settings = DefaultContactSettings(*manifold.A, *manifold.B);
+    }
+    if (settings.enabled && oneWay) heldNow.insert(ContactKey::From(manifold.A, manifold.B));
+    return settings.enabled;
+}
+
+void World::addKinematicSensorPairs(std::vector<CollisionPair>& sensorPairs) const {
+    std::vector<const RigidBodyPtr*> kinematics, sensors;
+    for (const auto& body : bodies) {
+        if (body->IsKinematic()) kinematics.push_back(&body);
+        else if (body->IsStatic() && body->IsSensor()) sensors.push_back(&body);
+    }
+    if (kinematics.empty()) return;
+    const auto add = [&](const RigidBodyPtr& a, const RigidBodyPtr& b) {
+        const CollisionPair pair(a, b);
+        if (a->IsSensor() == b->IsSensor() || !a->GetAABB().IsOverlapping(b->GetAABB()) || !passesFilter(pair)) return;
+        sensorPairs.push_back(pair);
+    };
+    for (std::size_t i = 0; i < kinematics.size(); ++i) {
+        const RigidBodyPtr& mover = *kinematics[i];
+        for (std::size_t j = i + 1; j < kinematics.size(); ++j) add(mover, *kinematics[j]);
+        if (!mover->IsSensor()) for (const auto* sensor : sensors) add(mover, *sensor);
+        else for (const auto& body : bodies) if (body->IsStatic() && !body->IsKinematic()) add(mover, body);
+    }
+}
+
+void World::reportImpact(const ContactKey& key, double approachSpeed, double impulse) {
+    const auto found = contactEvents.find(key);
+    if (found == contactEvents.end() || found->second.activeStep != stepStamp) return;
+    // Impulses are kept in double and may pass the float range.
+    const auto stored = [](double value) {
+        return static_cast<float>(std::clamp(value, 0.0, double(std::numeric_limits<float>::max())));
+    };
+    CollisionEvent& event = found->second.event;
+    event.approachSpeed = std::max(event.approachSpeed, stored(approachSpeed));
+    event.impulse = stored(double(event.impulse) + impulse);
+    CollisionEvent& waiting = pendingEvents[found->second.pendingIndex].event;
+    waiting.approachSpeed = event.approachSpeed;
+    waiting.impulse = event.impulse;
+}
+
+void World::breakJoints() {
+    for (std::size_t i = 0; i < joints.size();) {
+        const JointPtr joint = joints[i];
+        const Vector2 reaction = joint->getReactionForce();
+        const double force = std::hypot(double(reaction.x), double(reaction.y)), torque = std::abs(joint->getReactionTorque());
+        if (force <= joint->getBreakForce() && torque <= joint->getBreakTorque()) { ++i; continue; }
+        joint->getBodyA()->Wake(); joint->getBodyB()->Wake();
+        joints.erase(joints.begin() + static_cast<std::ptrdiff_t>(i));
+        pendingBreaks.push_back({joint, static_cast<float>(force), static_cast<float>(torque)});
+    }
 }
 
 std::size_t World::findBodyIndex(const RigidBody* body) const {
@@ -1723,10 +2059,13 @@ bool World::publishContact(const ContactKey& key, const CollisionManifold& manif
     event.event = {key.first, key.second, manifold.normal, manifold.penetration,
         manifold.contacts, manifold.contactCount};
     event.event.sensor = sensor;
+    event.event.partA = manifold.partA;
+    event.event.partB = manifold.partB;
     event.manifold = manifold;
     event.bodyA = bodyA;
     event.bodyB = bodyB;
     event.activeStep = stepStamp;
+    event.pendingIndex = pendingEvents.size();
     pendingEvents.push_back(event);
     return true;
 }
@@ -1773,7 +2112,8 @@ SweepHit SweepPair(const RigidBody& a, Vector2 da, const RigidBody& b, Vector2 d
 }
 
 bool HasCircle(const RigidBody& a, const RigidBody& b) {
-    return a.shape->type == ShapeType::CIRCLE || b.shape->type == ShapeType::CIRCLE;
+    return !a.IsCompound() && !b.IsCompound()
+        && (a.shape->type == ShapeType::CIRCLE || b.shape->type == ShapeType::CIRCLE);
 }
 
 // The distance a touching pair that is not closing may fall to before CCD
@@ -1861,12 +2201,22 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
     } record{*this, turning, changed, rollChanged, angle, rollAngle, endAngle, endPosition, moved, complete};
     auto& proxies = scratch->ccdProxies;
     auto& sweepable = scratch->ccdSweepable;
-    proxies.resize(count);
-    sweepable.assign(count, 0);
+    // Everything below that is about outlines goes by part; a body that is
+    // not a compound has one.
+    auto& firstPart = scratch->ccdFirstPart;
+    firstPart.assign(count + 1, 0);
+    for (std::size_t i = 0; i < count; ++i) firstPart[i + 1] = firstPart[i] + bodies[i]->GetPartCount();
+    const std::size_t partCount = firstPart[count];
+    std::vector<std::size_t> owner(partCount);
+    proxies.resize(partCount);
+    sweepable.assign(partCount, 0);
     std::vector<Vector2> motion(count);
     for (std::size_t i=0; i<count; ++i) {
         RigidBody& body = *bodies[i];
-        sweepable[i] = Detail::MakeCcdProxy(*body.shape, proxies[i]);
+        for (std::size_t p = firstPart[i]; p < firstPart[i + 1]; ++p) {
+            owner[p] = i;
+            sweepable[p] = MakePartProxy(body, p - firstPart[i], proxies[p]);
+        }
         motion[i] = (body.position-starts[i])/deltaTime;
         endPosition[i] = body.position;
         body.position = starts[i];
@@ -1887,7 +2237,7 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
         body.orientation = startAngles[i];
     }
     std::vector<CollisionManifold> impacts;
-    // Pairs given an impulse so far this step, by body index, and those given
+    // Pairs given an impulse so far this step, by part index, and those given
     // a second one (pressed back after their first).
     std::vector<std::pair<std::size_t, std::size_t>> impulsed, pressed;
     // Pairs whose impact was at a seam of static bodies (see seamContacts).
@@ -1926,10 +2276,11 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
     // bodies, so their bounds are taken again and their pairs rescanned; a
     // freeze only stops bodies, which the old bounds still hold.
     struct Bounds { double minX, minY, maxX, maxY; };
-    std::vector<Bounds> bounds(count);
-    const auto takeBounds = [&](std::size_t i) {
+    std::vector<Bounds> bounds(partCount);
+    const auto takeBounds = [&](std::size_t p) {
+        const std::size_t i = owner[p];
         const RigidBody& body = *bodies[i];
-        const Detail::CcdProxy& proxy = proxies[i];
+        const Detail::CcdProxy& proxy = proxies[p];
         const double px = body.position.x, py = body.position.y;
         const double ex = px + double(motion[i].x) * remaining, ey = py + double(motion[i].y) * remaining;
         double lowX = std::min(px, ex), lowY = std::min(py, ey), highX = std::max(px, ex), highY = std::max(py, ey);
@@ -1956,66 +2307,73 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
             const double inf = std::numeric_limits<double>::infinity();
             b = {-inf, -inf, inf, inf};
         }
-        bounds[i] = b;
+        bounds[p] = b;
     };
     // The loop's own filters, less the closing tests (it repeats all of them).
-    const auto candidate = [&](std::size_t i, std::size_t j) {
+    const auto candidate = [&](std::size_t p1, std::size_t p2) {
+        const std::size_t i = owner[p1], j = owner[p2];
         const auto& a = bodies[i]; const auto& b = bodies[j];
         if ((!a->IsCcdEnabled() && !b->IsCcdEnabled()) ||
-            (a->IsStatic() && b->IsStatic()) || !sweepable[i] || !sweepable[j]) return false;
+            (a->IsStatic() && b->IsStatic()) || !sweepable[p1] || !sweepable[p2]) return false;
         const auto still = [&](std::size_t k) { return motion[k].x == 0 && motion[k].y == 0 && spin[k] == 0; };
         if (still(i) && still(j)) return false;
-        const Bounds& p = bounds[i]; const Bounds& q = bounds[j];
+        const Bounds& p = bounds[p1]; const Bounds& q = bounds[p2];
         if (p.maxX < q.minX || q.maxX < p.minX || p.maxY < q.minY || q.maxY < p.minY) return false;
         return pairCollides({a, b});
     };
     std::vector<std::pair<std::size_t, std::size_t>> candidates;
-    for (std::size_t i = 0; i < count; ++i)
-        if (sweepable[i]) takeBounds(i);
-    for (std::size_t i = 0; i < count; ++i) {
-        if (!sweepable[i] || !bodies[i]->IsCcdEnabled()) continue;
-        for (std::size_t j = 0; j < count; ++j) {
+    for (std::size_t p = 0; p < partCount; ++p)
+        if (sweepable[p]) takeBounds(p);
+    for (std::size_t p = 0; p < partCount; ++p) {
+        if (!sweepable[p] || !bodies[owner[p]]->IsCcdEnabled()) continue;
+        for (std::size_t q = 0; q < partCount; ++q) {
             // A pair of two CCD bodies is found from its lower index only.
-            if (j == i || (j < i && bodies[j]->IsCcdEnabled())) continue;
-            if (candidate(std::min(i, j), std::max(i, j))) candidates.emplace_back(std::min(i, j), std::max(i, j));
+            if (owner[q] == owner[p] || (q < p && bodies[owner[q]]->IsCcdEnabled())) continue;
+            if (candidate(std::min(p, q), std::max(p, q))) candidates.emplace_back(std::min(p, q), std::max(p, q));
         }
     }
     std::sort(candidates.begin(), candidates.end());
     const auto rescan = [&](std::size_t k) {
-        if (!sweepable[k]) return;
-        takeBounds(k);
         const std::size_t before = candidates.size();
-        for (std::size_t j = 0; j < count; ++j)
-            if (j != k && candidate(std::min(k, j), std::max(k, j)))
-                candidates.emplace_back(std::min(k, j), std::max(k, j));
+        for (std::size_t p = firstPart[k]; p < firstPart[k + 1]; ++p) {
+            if (!sweepable[p]) continue;
+            takeBounds(p);
+            for (std::size_t q = 0; q < partCount; ++q)
+                if (owner[q] != k && candidate(std::min(p, q), std::max(p, q)))
+                    candidates.emplace_back(std::min(p, q), std::max(p, q));
+        }
         if (candidates.size() == before) return;
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
     };
+    // Pairs that touch without a contact: a one-way platform's ends, or what
+    // the pre-solve callback turned off.
+    std::vector<std::pair<std::size_t, std::size_t>> ignored;
     while (used < simulationConfig.maximumCcdImpacts) {
         bool found = false, exact = true;
         float earliest = 1;
         Kind kind = Kind::Impact;
         SweepHit exactHit;
         Detail::CcdSeparation separation;
-        std::size_t hitA = 0, hitB = 0;
-        const auto offer = [&](float fraction, Kind k, std::size_t i, std::size_t j) {
+        std::size_t hitP = 0, hitQ = 0;
+        const auto offer = [&](float fraction, Kind k, std::size_t p, std::size_t q) {
             if (found && !(fraction < earliest)) return false;
-            found = true; earliest = fraction; kind = k; hitA = i; hitB = j;
+            found = true; earliest = fraction; kind = k; hitP = p; hitQ = q;
             return true;
         };
         for (const auto& pair : candidates) {
             {
-                const std::size_t i = pair.first, j = pair.second;
+                const std::size_t p = pair.first, q = pair.second, i = owner[p], j = owner[q];
+                if (!ignored.empty() && std::find(ignored.begin(), ignored.end(), pair) != ignored.end()) continue;
                 const auto& a = bodies[i]; const auto& b = bodies[j];
                 if ((!a->IsCcdEnabled() && !b->IsCcdEnabled()) ||
-                    (a->IsStatic() && b->IsStatic()) || !sweepable[i] || !sweepable[j] || !pairCollides({a, b})) continue;
+                    (a->IsStatic() && b->IsStatic()) || !sweepable[p] || !sweepable[q] || !pairCollides({a, b})) continue;
                 const auto still = [&](std::size_t k) { return motion[k].x == 0 && motion[k].y == 0 && spin[k] == 0; };
                 if (still(i) && still(j)) continue;
                 // A frozen body cannot be stopped again; a kinematic one never is.
                 if ((frozen[i] && b->IsStatic()) || (frozen[j] && a->IsStatic())) continue;
                 const bool impulsedPair =
-                    std::find(impulsed.begin(), impulsed.end(), std::make_pair(i, j)) != impulsed.end();
+                    std::find(impulsed.begin(), impulsed.end(), std::make_pair(p, q)) != impulsed.end();
                 if (HasCircle(*a, *b) && spin[i] == 0 && spin[j] == 0) {
                     // The exact circle sweeps, where nothing rotates.
                     const Vector2 da = motion[i]*remaining, db = motion[j]*remaining;
@@ -2040,10 +2398,10 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
                     // would loop, and letting the pair move on lets it through.
                     Kind k = Kind::Impact;
                     const double travel = (db-da).magnitude();
-                    if (isSeamed(i, j)) {
+                    if (isSeamed(p, q)) {
                         hit = SweepPair(*a, da, *b, db, 0.25f);
                         if (!hit.hit || relative.dot(hit.normal) >= -1e-6f) continue;
-                        if (offer(hit.fraction, Kind::Freeze, i, j)) exact = true;
+                        if (offer(hit.fraction, Kind::Freeze, p, q)) exact = true;
                         continue;
                     }
                     if (hit.fraction * travel <= touchTolerance && impulsedPair) {
@@ -2051,13 +2409,13 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
                         if (!hit.hit || relative.dot(hit.normal) >= -1e-6f) continue;
                         if (hit.fraction * travel <= touchTolerance) { k = Kind::Freeze; hit.fraction = 0; }
                     }
-                    if (offer(hit.fraction, k, i, j)) { exact = true; exactHit = hit; }
+                    if (offer(hit.fraction, k, p, q)) { exact = true; exactHit = hit; }
                     continue;
                 }
                 // Every other pair: conservative advancement on the signed
                 // distance, with rotation.
                 const Detail::CcdMotion ma = motionOf(i), mb = motionOf(j);
-                const Detail::CcdSeparation now = Detail::ComputeSeparation(proxies[i], ma.pose, proxies[j], mb.pose);
+                const Detail::CcdSeparation now = Detail::ComputeSeparation(proxies[p], ma.pose, proxies[q], mb.pose);
                 const bool approaching = Detail::ClosingSpeed(now, ma, ma.pose, mb, mb.pose) < -1e-6;
                 // A touching pair is a contact that the step's contact solve
                 // owns (as in Box2D, CCD guards these against tunnelling only):
@@ -2068,11 +2426,11 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
                 // (otherwise two contacts of a wedged body take turns, each
                 // impulse passing part of the approach to the other, and a
                 // pile of resting CCD bodies spends the budget every step).
-                const double deep = AllowedDepth(proxies[i], proxies[j], simulationConfig.penetrationSlop);
+                const double deep = AllowedDepth(proxies[p], proxies[q], simulationConfig.penetrationSlop);
                 double goal = target;
-                if (isSeamed(i, j)) {
+                if (isSeamed(p, q)) {
                     if (now.distance <= deep + tolerance) {
-                        if (approaching && offer(0, Kind::Freeze, i, j)) exact = false;
+                        if (approaching && offer(0, Kind::Freeze, p, q)) exact = false;
                         continue;
                     }
                     goal = deep;
@@ -2080,8 +2438,8 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
                     if (approaching) {
                         // Already that deep and still closing: frozen at once.
                         if (now.distance <= deep + tolerance
-                            || std::find(pressed.begin(), pressed.end(), std::make_pair(i, j)) != pressed.end()) {
-                            if (offer(0, Kind::Freeze, i, j)) exact = false;
+                            || std::find(pressed.begin(), pressed.end(), std::make_pair(p, q)) != pressed.end()) {
+                            if (offer(0, Kind::Freeze, p, q)) exact = false;
                             continue;
                         }
                         goal = deep;
@@ -2097,7 +2455,7 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
                     }
                 }
                 const Detail::CcdToi toi =
-                    Detail::TimeOfImpact(proxies[i], ma, proxies[j], mb, remaining, goal, tolerance);
+                    Detail::TimeOfImpact(proxies[p], ma, proxies[q], mb, remaining, goal, tolerance);
                 if (toi.state == Detail::CcdToi::State::Separated) continue;
                 const float fraction = static_cast<float>(std::min(toi.time / remaining, 1.0));
                 const Detail::CcdPose pa = Detail::PoseAt(ma, toi.time), pb = Detail::PoseAt(mb, toi.time);
@@ -2109,9 +2467,10 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
                 // not.
                 if (toi.separation.distance <= deep + tolerance
                     && !(closing && !impulsedPair && now.distance > deep + tolerance)) k = Kind::Freeze;
-                if (offer(fraction, k, i, j)) { exact = false; separation = toi.separation; }
+                if (offer(fraction, k, p, q)) { exact = false; separation = toi.separation; }
             }
         }
+        const std::size_t hitA = owner[hitP], hitB = owner[hitQ];
         const float advance = remaining*(found ? earliest : 1.0f);
         for (std::size_t i=0; i<count; ++i) {
             bodies[i]->position = bodies[i]->position + motion[i]*advance;
@@ -2155,7 +2514,7 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
         } else {
             // The narrow phase at the impact pose gives a face contact both
             // of its points; a lone corner falls back to the witness points.
-            manifold = CheckCollision(bodyA, bodyB, 2 * touchTolerance);
+            manifold = Detail::CheckParts(bodyA, hitP - firstPart[hitA], bodyB, hitQ - firstPart[hitB], 2 * touchTolerance);
             const Vector2 normal{static_cast<float>(separation.normalX), static_cast<float>(separation.normalY)};
             if (!manifold.hasCollision || manifold.contactCount == 0 || manifold.normal.dot(normal) <= 0) {
                 const Vector2 point{static_cast<float>(0.5 * (separation.ax + separation.bx)),
@@ -2167,6 +2526,8 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
                 manifold.contactPoint = point;
                 manifold.contactCount = 1;
                 manifold.contacts[0] = {point, 0, 0x60000001u};
+                manifold.partA = static_cast<std::uint16_t>(hitP - firstPart[hitA]);
+                manifold.partB = static_cast<std::uint16_t>(hitQ - firstPart[hitB]);
             }
         }
         if (bodyA->IsStatic() != bodyB->IsStatic()) {
@@ -2174,25 +2535,36 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
             auto& around = scratch->ccdSurroundings;
             around.assign(1, manifold);
             for (const auto& pair : candidates) {
-                if ((pair.first != mover && pair.second != mover) || pair == std::make_pair(hitA, hitB)) continue;
-                const std::size_t other = pair.first == mover ? pair.second : pair.first;
+                if ((owner[pair.first] != mover && owner[pair.second] != mover) || pair == std::make_pair(hitP, hitQ)) continue;
+                const std::size_t mine = owner[pair.first] == mover ? pair.first : pair.second;
+                const std::size_t theirs = owner[pair.first] == mover ? pair.second : pair.first, other = owner[theirs];
                 if (bodies[other]->IsStatic())
-                    around.push_back(CheckCollision(bodies[mover].get(), bodies[other].get(), 2 * touchTolerance));
+                    around.push_back(Detail::CheckParts(bodies[mover].get(), mine - firstPart[mover],
+                                                        bodies[other].get(), theirs - firstPart[other], 2 * touchTolerance));
             }
             if (around.size() > 1 && seamContacts(around)[0]) {
                 // Each pair is set aside once per step, so this is bounded.
-                if (!isSeamed(hitA, hitB)) {
-                    seamed.emplace_back(hitA, hitB);
+                if (!isSeamed(hitP, hitQ)) {
+                    seamed.emplace_back(hitP, hitQ);
                     --used;
                 }
                 if (remaining <= 0) { complete = true; return impacts; }
                 continue;
             }
         }
+        ContactSettings settings;
+        CollisionManifold ordered = manifold;
+        CanonicalizeManifold(ordered);
+        if (!resolveContact(ordered, settings)) {
+            ignored.emplace_back(hitP, hitQ);
+            --used;
+            if (remaining <= 0) { complete = true; return impacts; }
+            continue;
+        }
         bodyA->Wake(); bodyB->Wake();
         const float spinBefore[2] = {bodyA->angularVelocity, bodyB->angularVelocity};
         ContactImpulseCache cache;
-        auto constraint = CollisionResolver::PrepareConstraint(manifold, cache, simulationConfig, true);
+        auto constraint = CollisionResolver::PrepareConstraint(manifold, cache, simulationConfig, true, &settings);
         const BodyMotion beforeA(*bodyA), beforeB(*bodyB);
         const PointSpeeds approach = MeasureSpeeds(constraint);
         for (int i=0; i<simulationConfig.solverIterations; ++i)
@@ -2213,7 +2585,7 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
                     body->angularVelocity = motionBefore->angularVelocity;
                 }
                 ContactImpulseCache plainCache;
-                auto plain = CollisionResolver::PrepareConstraint(manifold, plainCache, simulationConfig, true);
+                auto plain = CollisionResolver::PrepareConstraint(manifold, plainCache, simulationConfig, true, &settings);
                 for (auto& p : plain.points) p.velocityBias = 0;
                 for (int i=0; i<simulationConfig.solverIterations; ++i)
                     CollisionResolver::SolveVelocity(plain);
@@ -2237,10 +2609,16 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
             }
         }
         impacts.push_back(manifold);
-        if (std::find(impulsed.begin(), impulsed.end(), std::make_pair(hitA, hitB)) == impulsed.end())
-            impulsed.emplace_back(hitA, hitB);
-        else if (std::find(pressed.begin(), pressed.end(), std::make_pair(hitA, hitB)) == pressed.end())
-            pressed.emplace_back(hitA, hitB);
+        StepScratch::Impact report;
+        for (std::uint8_t i = 0; i < constraint.pointCount; ++i) {
+            report.approachSpeed = std::max(report.approachSpeed, -approach.normal[i]);
+            report.impulse += constraint.points[i].impulse.normal;
+        }
+        scratch->impactReports.push_back(report);
+        if (std::find(impulsed.begin(), impulsed.end(), std::make_pair(hitP, hitQ)) == impulsed.end())
+            impulsed.emplace_back(hitP, hitQ);
+        else if (std::find(pressed.begin(), pressed.end(), std::make_pair(hitP, hitQ)) == pressed.end())
+            pressed.emplace_back(hitP, hitQ);
         ++statistics.ccdImpactCount;
         for (const std::size_t k : {hitA, hitB}) {
             RigidBody& body = *bodies[k];
@@ -2303,8 +2681,15 @@ void World::sweepCcdCorrections(float deltaTime) {
     const auto& fromAngles = scratch->ccdAngles;
     const auto& proxies = scratch->ccdProxies;
     const auto& sweepable = scratch->ccdSweepable;
-    if (from.size() != bodies.size() || fromAngles.size() != bodies.size() || proxies.size() != bodies.size()
-        || sweepable.size() != bodies.size()) return;
+    const auto& firstPart = scratch->ccdFirstPart;
+    if (from.size() != bodies.size() || fromAngles.size() != bodies.size() || firstPart.size() != bodies.size() + 1
+        || proxies.size() != firstPart.back() || sweepable.size() != firstPart.back()) return;
+    const auto reachOf = [&](std::size_t i) {
+        double reach = 0;
+        for (std::size_t p = firstPart[i]; p < firstPart[i + 1]; ++p)
+            if (sweepable[p]) reach = std::max(reach, proxies[p].reach + proxies[p].radius);
+        return reach;
+    };
     const float touchTolerance = std::max(0.25f * simulationConfig.penetrationSlop, 1e-6f);
     const double target = 0.5 * touchTolerance, tolerance = 0.25 * touchTolerance;
     // A pair is swept only if one side has CCD; without a CCD static body,
@@ -2313,7 +2698,7 @@ void World::sweepCcdCorrections(float deltaTime) {
     for (const auto& body : bodies) staticCcd = staticCcd || (body->IsStatic() && body->IsCcdEnabled());
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         const auto& body = bodies[i];
-        if (body->IsStatic() || !sweepable[i] || (!staticCcd && !body->IsCcdEnabled())) continue;
+        if (body->IsStatic() || (!staticCcd && !body->IsCcdEnabled())) continue;
         const Vector2 correction = body->position - from[i];
         // A circle's orientation does not move its outline.
         const double turn = body->shape->type == ShapeType::CIRCLE
@@ -2328,13 +2713,13 @@ void World::sweepCcdCorrections(float deltaTime) {
         if (turn != 0) body->orientation = fromAngles[i];
         for (std::size_t j = 0; j < bodies.size(); ++j) {
             const auto& other = bodies[j];
-            if (j == i || !sweepable[j] || (!other->IsStatic() && !body->IsCcdEnabled())
+            if (j == i || (!other->IsStatic() && !body->IsCcdEnabled())
                 || (!body->IsCcdEnabled() && !other->IsCcdEnabled())) continue;
             if (!other->IsStatic()) {
                 // Skip a body the correction cannot reach: its bounding
                 // circle against this body's, over the path of the origin,
                 // plus the margin of the touching band.
-                const double r = proxies[i].reach + proxies[i].radius + proxies[j].reach + proxies[j].radius;
+                const double r = reachOf(i) + reachOf(j);
                 const double lowX = std::min<double>(from[i].x, corrected.x), highX = std::max<double>(from[i].x, corrected.x);
                 const double lowY = std::min<double>(from[i].y, corrected.y), highY = std::max<double>(from[i].y, corrected.y);
                 const double scale = std::max({std::abs(lowX), std::abs(lowY), std::abs(highX), std::abs(highY),
@@ -2344,7 +2729,7 @@ void World::sweepCcdCorrections(float deltaTime) {
                     || other->position.y < lowY - margin || other->position.y > highY + margin) continue;
             }
             if (!pairCollides({body, other})) continue;
-            if (HasCircle(*body, *other) && turn == 0) {
+            if (HasCircle(*body, *other) && turn == 0 && sweepable[firstPart[i]] && sweepable[firstPart[j]]) {
                 const SweepHit sweep = SweepPair(*body, correction, *other, {});
                 // Same approach test as advanceCcd, with the target at rest.
                 if (sweep.hit && (motion*-1.0f).dot(sweep.normal) < -1e-6f && sweep.fraction < earliest) {
@@ -2360,7 +2745,10 @@ void World::sweepCcdCorrections(float deltaTime) {
             const Detail::CcdMotion ma{{body->position.x, body->position.y, body->orientation},
                                        correction.x, correction.y, turn};
             const Detail::CcdMotion mb{{other->position.x, other->position.y, other->orientation}, 0, 0, 0};
-            const Detail::CcdSeparation now = Detail::ComputeSeparation(proxies[i], ma.pose, proxies[j], mb.pose);
+            for (std::size_t p = firstPart[i]; p < firstPart[i + 1]; ++p)
+            for (std::size_t q = firstPart[j]; q < firstPart[j + 1]; ++q) {
+            if (!sweepable[p] || !sweepable[q]) continue;
+            const Detail::CcdSeparation now = Detail::ComputeSeparation(proxies[p], ma.pose, proxies[q], mb.pose);
             double goal = target;
             if (now.distance <= touchTolerance) {
                 if (Detail::ClosingSpeed(now, ma, ma.pose, mb, mb.pose) < -1e-6) {
@@ -2370,12 +2758,13 @@ void World::sweepCcdCorrections(float deltaTime) {
                 }
                 goal = TouchingGoal(now.distance, touchTolerance);
             }
-            const auto toi = Detail::TimeOfImpact(proxies[i], ma, proxies[j], mb, 1.0, goal, tolerance);
+            const auto toi = Detail::TimeOfImpact(proxies[p], ma, proxies[q], mb, 1.0, goal, tolerance);
             if (toi.state == Detail::CcdToi::State::Separated) continue;
             const float fraction = static_cast<float>(toi.time);
             if (fraction < earliest) {
                 hit = true;
                 earliest = fraction;
+            }
             }
         }
         body->position = hit ? from[i] + correction*earliest : corrected;
@@ -2399,22 +2788,29 @@ void World::sweepLegacyCorrections(const Island& island, const std::vector<Vecto
     if (statics.empty()) return;
     const float touchTolerance = std::max(0.25f * simulationConfig.penetrationSlop, 1e-6f);
     const double target = 0.5 * touchTolerance, tolerance = 0.25 * touchTolerance;
-    std::vector<const RigidBody*> touching;
+    std::vector<std::pair<const RigidBody*, std::size_t>> touching; // static parts
     for (std::size_t n = 0; n < island.bodies.size(); ++n) {
         RigidBody& body = *island.bodies[n];
         const Vector2 correction = body.position - fromPositions[n];
         const double turn = body.shape->type == ShapeType::CIRCLE
             ? 0.0 : std::remainder(double(body.orientation) - fromAngles[n], kTwoPi);
         if (correction.x == 0 && correction.y == 0 && turn == 0) continue;
-        Detail::CcdProxy proxy;
-        if (!Detail::MakeCcdProxy(*body.shape, proxy)) continue;
+        std::vector<Detail::CcdProxy> parts;
+        double furthest = 0;
+        for (std::size_t p = 0; p < body.GetPartCount(); ++p) {
+            Detail::CcdProxy proxy;
+            if (!MakePartProxy(body, p, proxy)) continue;
+            furthest = std::max(furthest, proxy.reach + proxy.radius);
+            parts.push_back(proxy);
+        }
+        if (parts.empty()) continue;
         touching.clear();
         for (const ContactConstraint* c : island.contacts) {
-            if (c->bodyA == &body && c->bodyB->IsStatic()) touching.push_back(c->bodyB);
-            if (c->bodyB == &body && c->bodyA->IsStatic()) touching.push_back(c->bodyA);
+            if (c->bodyA == &body && c->bodyB->IsStatic()) touching.emplace_back(c->bodyB, c->partB);
+            if (c->bodyB == &body && c->bodyA->IsStatic()) touching.emplace_back(c->bodyA, c->partA);
         }
         // The body's bounding circle over the path of its origin.
-        const double reach = proxy.reach + proxy.radius + 2.0 * touchTolerance;
+        const double reach = furthest + 2.0 * touchTolerance;
         const double lowX = std::min<double>(fromPositions[n].x, body.position.x) - reach;
         const double highX = std::max<double>(fromPositions[n].x, body.position.x) + reach;
         const double lowY = std::min<double>(fromPositions[n].y, body.position.y) - reach;
@@ -2425,12 +2821,16 @@ void World::sweepLegacyCorrections(const Island& island, const std::vector<Vecto
         double earliest = 1;
         for (const std::size_t j : statics) {
             const RigidBody* other = bodies[j].get();
-            if (std::find(touching.begin(), touching.end(), other) != touching.end()) continue;
-            const AABB box = other->GetAABB();
+            const AABB whole = other->GetAABB();
+            if (whole.max.x < lowX || whole.min.x > highX || whole.max.y < lowY || whole.min.y > highY) continue;
+            for (std::size_t part = 0; part < other->GetPartCount(); ++part)
+            for (const Detail::CcdProxy& proxy : parts) {
+            if (std::find(touching.begin(), touching.end(), std::make_pair(other, part)) != touching.end()) continue;
+            const AABB box = other->IsCompound() ? Detail::PartBounds(*other)[part] : whole;
             if (box.max.x < lowX || box.min.x > highX || box.max.y < lowY || box.min.y > highY) continue;
             if (!pairCollides({bodies[j], bodies[bodyIndex(&body)]})) continue;
             Detail::CcdProxy wall;
-            if (!Detail::MakeCcdProxy(*other->shape, wall)) continue;
+            if (!MakePartProxy(*other, part, wall)) continue;
             const Detail::CcdMotion still{{other->position.x, other->position.y, double(other->orientation)}, 0, 0, 0};
             const Detail::CcdSeparation now = Detail::ComputeSeparation(proxy, motion.pose, wall, still.pose);
             double goal = target;
@@ -2449,6 +2849,7 @@ void World::sweepLegacyCorrections(const Island& island, const std::vector<Vecto
                 hit = true;
                 earliest = toi.time;
             }
+            }
         }
         if (!hit) continue;
         body.position = fromPositions[n] + correction * static_cast<float>(earliest);
@@ -2466,7 +2867,8 @@ void World::stopAtStatics(const std::vector<Vector2>& fromPositions, const std::
     // wall. A body whose middle crossed the surface of a static body goes back
     // to where it first touched it. Only bodies knocked off their free path
     // are looked at, so other scenes are unchanged.
-    std::vector<std::pair<const RigidBody*, AABB>> statics;
+    struct StaticPart { const RigidBody* body; std::size_t part; AABB box; };
+    std::vector<StaticPart> statics;
     bool collected = false;
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         RigidBody& body = *bodies[i];
@@ -2475,18 +2877,22 @@ void World::stopAtStatics(const std::vector<Vector2>& fromPositions, const std::
         const double moved = motion.magnitudeSquared();
         const double knocked = (body.position - freePositions[i]).magnitudeSquared();
         if (moved == 0 || knocked == 0) continue;
+        double earliest = 1;
+        bool crossed = false;
+        const double turn = body.shape->type == ShapeType::CIRCLE
+            ? 0.0 : std::remainder(double(body.orientation) - fromAngles[i], kTwoPi);
+        for (std::size_t part = 0; part < body.GetPartCount(); ++part) {
         Detail::CcdProxy proxy;
-        if (!Detail::MakeCcdProxy(*body.shape, proxy)) continue;
+        if (!MakePartProxy(body, part, proxy)) continue;
         if (moved <= proxy.thickness * proxy.thickness
             || knocked <= 0.25 * proxy.thickness * proxy.thickness) continue;
         if (!collected) {
             for (const auto& other : bodies)
                 if (other->IsStatic() && !other->IsSensor() && !other->MovesKinematically())
-                    statics.emplace_back(other.get(), other->GetAABB());
+                    for (std::size_t p = 0; p < other->GetPartCount(); ++p)
+                        statics.push_back({other.get(), p, other->IsCompound() ? Detail::PartBounds(*other)[p] : other->GetAABB()});
             collected = true;
         }
-        const double turn = body.shape->type == ShapeType::CIRCLE
-            ? 0.0 : std::remainder(double(body.orientation) - fromAngles[i], kTwoPi);
         // The middle of the outline, as a point. A polygon's outline need not
         // be centred on the body's origin.
         Detail::CcdProxy centre;
@@ -2500,13 +2906,11 @@ void World::stopAtStatics(const std::vector<Vector2>& fromPositions, const std::
         const double highY = std::max(from.y, body.position.y) + centre.reach;
         const Detail::CcdMotion whole{{from.x, from.y, double(fromAngles[i])}, motion.x, motion.y, turn};
         const float touchTolerance = std::max(0.25f * simulationConfig.penetrationSlop, 1e-6f);
-        double earliest = 1;
-        bool crossed = false;
-        for (const auto& [other, box] : statics) {
+        for (const auto& [other, otherPart, box] : statics) {
             if (box.max.x < lowX || box.min.x > highX || box.max.y < lowY || box.min.y > highY) continue;
             if (!pairCollides({bodies[i], bodies[bodyIndex(other)]})) continue;
             Detail::CcdProxy wall;
-            if (!Detail::MakeCcdProxy(*other->shape, wall)) continue;
+            if (!MakePartProxy(*other, otherPart, wall)) continue;
             const Detail::CcdMotion still{{other->position.x, other->position.y, double(other->orientation)}, 0, 0, 0};
             // A middle that starts inside is being pushed out, not carried in.
             if (Detail::ComputeSeparation(centre, whole.pose, wall, still.pose).distance <= 0) continue;
@@ -2519,6 +2923,7 @@ void World::stopAtStatics(const std::vector<Vector2>& fromPositions, const std::
                                             0.25 * touchTolerance).time;
             crossed = true;
             earliest = std::min(earliest, time);
+        }
         }
         if (!crossed) continue;
         body.position = from + motion * static_cast<float>(earliest);
@@ -2534,6 +2939,7 @@ void World::endContacts(std::uint64_t bodyId) {
             // A sensor overlap holds nothing up, so ending it wakes nobody.
             if (!it->second.event.sensor) { it->second.bodyA->Wake(); it->second.bodyB->Wake(); }
             it->second.phase = EventPhase::End;
+            it->second.event.approachSpeed = it->second.event.impulse = 0;
             pendingEvents.push_back(it->second);
             it = contactEvents.erase(it);
         } else {
@@ -2566,7 +2972,16 @@ void World::dispatchEvents() {
                 }
             }
         }
+        for (std::size_t i = 0; i < pendingBreaks.size(); ++i) {
+            const JointBreakEvent event = pendingBreaks[i];
+            const auto listeners = collisionListeners;
+            for (ICollisionListener* listener : listeners)
+                if (std::find(collisionListeners.begin(), collisionListeners.end(), listener) != collisionListeners.end())
+                    listener->onJointBreak(event);
+        }
+        pendingBreaks.clear();
     } catch (...) {
+        pendingBreaks.clear();
         pendingEvents.clear();
         dispatchingEvents = false;
         throw;
@@ -2645,7 +3060,8 @@ std::vector<World::Island> World::buildIslands(std::vector<ContactConstraint>& c
     for (auto& c : constraints) if (included(c) && (!c.bodyA->IsStatic() || !c.bodyB->IsStatic()))
         islandFor(c.bodyA, c.bodyB).contacts.push_back(&c);
     for (const auto& joint : joints)
-        islandFor(joint->getBodyA().get(), joint->getBodyB().get()).joints.push_back(joint);
+        // Two bodies can both have been made static (RigidBody::SetStatic).
+        if (!joint->getBodyA()->IsStatic() || !joint->getBodyB()->IsStatic()) islandFor(joint->getBodyA().get(), joint->getBodyB().get()).joints.push_back(joint);
     return result;
 }
 

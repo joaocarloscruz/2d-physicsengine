@@ -54,6 +54,10 @@ add_library(Engine ${ENGINE_LIBRARY_TYPE}
     ${PHYSICS_SRC_DIR}/core/mouse_joint.cpp
     ${PHYSICS_SRC_DIR}/core/weld_joint.cpp
     ${PHYSICS_SRC_DIR}/core/wheel_joint.cpp
+    ${PHYSICS_SRC_DIR}/core/pulley_joint.cpp
+    ${PHYSICS_SRC_DIR}/core/gear_joint.cpp
+    ${PHYSICS_SRC_DIR}/core/motor_joint.cpp
+    ${PHYSICS_SRC_DIR}/core/compound_shape.cpp
     ${PHYSICS_SRC_DIR}/core/softbody.cpp
     ${PHYSICS_SRC_DIR}/core/thermal_network.cpp
     ${PHYSICS_SRC_DIR}/core/wave_membrane.cpp

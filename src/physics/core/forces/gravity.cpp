@@ -26,8 +26,8 @@ namespace PhysicsEngine {
         const float mass = body->GetMass();
         if (!std::isfinite(mass) || mass <= 0)
             throw std::invalid_argument("Gravity requires positive finite dynamic mass.");
-        body->ApplyForce(ForceArithmetic::CheckedForce(
-            static_cast<double>(gravity.x) * mass, static_cast<double>(gravity.y) * mass));
+        const double pull = static_cast<double>(mass) * body->GetGravityScale();
+        body->ApplyForce(ForceArithmetic::CheckedForce(gravity.x * pull, gravity.y * pull));
     }
 
     void Gravity::setGravity(const Vector2& new_gravity) {

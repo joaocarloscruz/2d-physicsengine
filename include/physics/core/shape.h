@@ -15,6 +15,7 @@ namespace PhysicsEngine {
         CIRCLE,
         POLYGON,
         CAPSULE,
+        COMPOUND, // several of the above, see compound_shape.h
         COUNT
     };
 

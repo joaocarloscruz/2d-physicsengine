@@ -31,6 +31,8 @@ protected:
     void warmStart(float factor) override;
     void solveVelocity() override;
     bool solvePosition(float tolerance, float maxCorrection) override;
+    Reaction reactionImpulse() const override;
+    std::vector<double*> solverValues() override { return {&motorImpulse, &lowerImpulse, &upperImpulse, &transverseImpulse, &angularImpulse}; }
 private:
     double axisX, axisY;
     double referenceAngle;

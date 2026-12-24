@@ -93,4 +93,5 @@ bool MouseJoint::solvePosition(float tolerance, float maxCorrection) {
     ValidateCorrection(tolerance, maxCorrection);
     return true;
 }
+IJoint::Reaction MouseJoint::reactionImpulse() const { return {{impulseX, impulseY}, 0}; }
 }
