@@ -190,8 +190,9 @@ std::vector<std::vector<Vector2>> Compound::Decompose(const std::vector<Vector2>
         merged = false;
         for (std::size_t a = 0; a < pieces.size() && !merged; ++a)
             for (std::size_t b = a + 1; b < pieces.size() && !merged; ++b)
-                for (std::size_t i = 0; i < pieces[a].size() && !merged; ++i)
-                    for (std::size_t j = 0; j < pieces[b].size() && !merged; ++j) {
+                // merged comes first: a merge may have erased the last piece.
+                for (std::size_t i = 0; !merged && i < pieces[a].size(); ++i)
+                    for (std::size_t j = 0; !merged && j < pieces[b].size(); ++j) {
                         const auto& p = pieces[a];
                         const auto& q = pieces[b];
                         if (!same(p[i], q[(j + 1) % q.size()]) || !same(p[(i + 1) % p.size()], q[j])) continue;
