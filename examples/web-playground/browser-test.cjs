@@ -1,12 +1,16 @@
 // Browser test for the web playground page: rendering, layout, mouse, keyboard
 // and touch. Needs Playwright (resolvable by require) and a built module.
 //   node build-wasm/wasm/browser-test.cjs [screenshot-directory]
-// PLAYWRIGHT_CHANNEL=chrome uses an installed Chrome instead of Playwright's own.
+// PLAYWRIGHT_BROWSER is chromium (the default), firefox or webkit, the engine of
+// Safari. PLAYWRIGHT_CHANNEL=chrome uses an installed Chrome instead of
+// Playwright's own Chromium.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const {chromium} = require('playwright');
+const playwright = require('playwright');
+
+const engine = process.env.PLAYWRIGHT_BROWSER || 'chromium';
 
 const root = fs.existsSync(path.join(__dirname, 'physics_engine.js'))
     ? __dirname : path.resolve(__dirname, '../../build-wasm/wasm');
@@ -195,7 +199,8 @@ async function testGame(browser, url, errors) {
 
 async function testTouch(browser, url, errors) {
     const page = await open(browser, url,
-        {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true, deviceScaleFactor: 1}, errors);
+        {viewport: {width: 390, height: 844}, hasTouch: true, deviceScaleFactor: 1,
+            ...(engine !== 'firefox' && {isMobile: true})}, errors); // Firefox has no such mode
     for (const [width, height] of [[844, 390], [768, 1024], [390, 844]]) {
         await page.setViewportSize({width, height});
         await page.tap('[data-scene="8"]');
@@ -204,6 +209,15 @@ async function testTouch(browser, url, errors) {
         const {camera} = await debug(page);
         assert.ok(20 * camera.zoom <= width + 1e-6, `the arena fits ${width}x${height}`);
         if (shots) await page.screenshot({path: path.join(shots, `touch-${width}x${height}.png`)});
+    }
+    // Only Chromium can be sent fingers that stay down or move.
+    if (engine !== 'chromium') {
+        await page.tap('[data-scene="21"]');
+        await page.waitForFunction(() => window.playgroundScene().game.goat.grounded);
+        await page.tap('#jump');
+        await page.waitForFunction(() => window.playgroundScene().game.goat.y > 1);
+        await page.context().close();
+        return;
     }
     const client = await page.context().newCDPSession(page);
     const touch = (type, ...points) => client.send('Input.dispatchTouchEvent',
@@ -290,14 +304,14 @@ async function testTouch(browser, url, errors) {
 (async () => {
     if (shots) fs.mkdirSync(shots, {recursive: true});
     const server = await serve();
-    const browser = await chromium.launch({channel: process.env.PLAYWRIGHT_CHANNEL || undefined});
+    const browser = await playwright[engine].launch({channel: engine === 'chromium' && process.env.PLAYWRIGHT_CHANNEL || undefined});
     const errors = [];
     try {
         const url = `http://127.0.0.1:${server.address().port}/playground.html`;
         await Promise.all([testDesktop(browser, url, errors), testGame(browser, url, errors)]);
         await testTouch(browser, url, errors);
         assert.deepEqual(errors, [], 'the page logs no errors');
-        console.log('Web playground browser test passed');
+        console.log(`Web playground browser test passed in ${engine} ${browser.version()}`);
     } finally {
         await browser.close();
         server.close();
