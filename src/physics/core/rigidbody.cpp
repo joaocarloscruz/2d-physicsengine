@@ -2,6 +2,7 @@
 #include "physics/core/shape.h"
 #include "physics/core/compound_shape.h"
 #include "collisions/part_collision.h"
+#include "collisions/time_of_impact.h"
 #include "trig_cache.h"
 #include "physics/math/vector2.h"
 #include <stdexcept>
@@ -115,6 +116,11 @@ namespace PhysicsEngine {
             inverseInertia = 0.0f;
         } else {
             SetMass(material.density * shape->GetArea());
+        }
+        for (std::size_t i = 0; i < Detail::PartCount(*shape); ++i) {
+            Detail::CcdProxy proxy;
+            if (Detail::MakePartProxy(*shape, i, proxy)) reach = std::max(reach, proxy.reach + proxy.radius);
+            else reach = std::numeric_limits<double>::infinity(); // not a shape known here
         }
         if (shape->type == ShapeType::COMPOUND) {
             const auto* compound = dynamic_cast<const Compound*>(shape.get());

@@ -1,6 +1,7 @@
 #include "physics/core/spatial_queries.h"
 #include "physics/core/rigidbody.h"
 #include "physics/core/compound_shape.h"
+#include "collisions/part_collision.h"
 #include "collisions/time_of_impact.h"
 #include "physics/core/world.h"
 #include "engine.h"
@@ -314,6 +315,42 @@ bool AnyPart(const Shape& shape, const Transform& transform, float angle, Visit&
         if (visit(*part.shape, transform.World(ToDouble(part.position)), angle + part.angle)) return true;
     return false;
 }
+// The same for the parts of a body near a region.
+template<class Visit>
+bool AnyPartNear(const RigidBody& body, const Detail::Region& region, Visit&& visit) {
+    const auto* compound = dynamic_cast<const Compound*>(body.shape.get());
+    if (!compound) throw std::invalid_argument("Spatial queries require a valid Compound.");
+    const Transform transform(body.GetPosition(), body.GetOrientation());
+    std::vector<std::size_t> near;
+    Detail::PartsNear(body, region.box(), near);
+    for (const std::size_t i : near) {
+        const CompoundPart& part = compound->GetParts()[i];
+        if (visit(*part.shape, transform.World(ToDouble(part.position)), body.GetOrientation() + part.angle)) return true;
+    }
+    return false;
+}
+// The earliest hit over the parts that each(visit) goes through.
+template<class Each>
+std::optional<RayHit> RayParts(Vector2 start, Vector2 end, Each&& each) {
+    std::optional<RayHit> best;
+    each([&](const Shape& part, Vector2 at, float angle) {
+        const auto hit = RayCast(part, start, end, at, angle);
+        // Starting inside any part is starting inside the body.
+        if (hit && (!best || hit->fraction < best->fraction || (hit->normal.x == 0 && hit->normal.y == 0))) best = hit;
+        return best && best->normal.x == 0 && best->normal.y == 0;
+    });
+    return best;
+}
+template<class Each>
+std::optional<SweptCircleHit> SweepParts(Vector2 start, Vector2 end, float radius, Each&& each) {
+    std::optional<SweptCircleHit> best;
+    each([&](const Shape& part, Vector2 at, float angle) {
+        const auto hit = SweepCircle(part, start, end, radius, at, angle);
+        if (hit && (!best || hit->fraction < best->fraction)) best = hit;
+        return false;
+    });
+    return best;
+}
 std::vector<Detail::CcdProxy> Proxies(const Shape& shape) {
     std::vector<Detail::CcdProxy> proxies(Detail::PartCount(shape));
     for (std::size_t i = 0; i < proxies.size(); ++i)
@@ -325,6 +362,35 @@ Detail::CcdPose PoseOf(Vector2 position, float angle) {
     Validate(position);
     if (!std::isfinite(angle)) throw std::invalid_argument("Spatial query orientation must be finite.");
     return {position.x, position.y, angle};
+}
+// Bounds of the shape's whole path, for a quick rejection.
+AABB PathBounds(const Shape& shape, Vector2 start, float angle, Vector2 translation) {
+    const RigidBody stand(shape, Material{}, start, true);
+    RigidBody& posed = const_cast<RigidBody&>(stand);
+    posed.SetOrientation(angle);
+    AABB box = posed.GetAABB();
+    box.min = {box.min.x + std::min(translation.x, 0.0f), box.min.y + std::min(translation.y, 0.0f)};
+    box.max = {box.max.x + std::max(translation.x, 0.0f), box.max.y + std::max(translation.y, 0.0f)};
+    return box;
+}
+// A box as a region: its middle, with half its diagonal as the margin.
+Detail::Region Around(const AABB& box) {
+    const DVector low = ToDouble(box.min), size = ToDouble(box.max) - low;
+    const Vector2 middle = ToFloat(low + size * 0.5);
+    return {middle, middle, 0.5 * std::hypot(size.x, size.y)};
+}
+// The parts of a body that a shape on this path could meet, all of them for a
+// body of a few.
+std::vector<Detail::CcdProxy> ProxiesNear(const RigidBody& body, const Shape& shape, Vector2 start, float angle,
+    Vector2 translation) {
+    if (body.GetPartCount() <= 8) return Proxies(*body.shape);
+    std::vector<std::size_t> near;
+    Detail::PartsNear(body, Around(PathBounds(shape, start, angle, translation)).box(), near);
+    std::vector<Detail::CcdProxy> proxies(near.size());
+    for (std::size_t i = 0; i < near.size(); ++i)
+        if (!Detail::MakePartProxy(*body.shape, near[i], proxies[i]))
+            throw std::invalid_argument("Spatial queries require a Circle, convex Polygon, Capsule or Compound.");
+    return proxies;
 }
 bool Earlier(const WorldRayHit& first, const WorldRayHit& second) {
     if (first.hit.fraction != second.hit.fraction)
@@ -359,6 +425,11 @@ bool ContainsPoint(const Shape& shape, Vector2 point, Vector2 position, float or
 }
 bool ContainsPoint(const RigidBody& body, Vector2 point) {
     if (!body.shape) throw std::invalid_argument("Spatial queries require a body shape.");
+    Validate(point);
+    if (body.IsCompound())
+        return AnyPartNear(body, {point, point, 0}, [&](const Shape& part, Vector2 at, float angle) {
+            return ContainsPoint(part, point, at, angle);
+        });
     return ContainsPoint(*body.shape, point, body.GetPosition(), body.GetOrientation());
 }
 bool OverlapsCircle(const Shape& shape, Vector2 center, float radius, Vector2 position, float orientation) {
@@ -384,6 +455,11 @@ bool OverlapsCircle(const Shape& shape, Vector2 center, float radius, Vector2 po
 }
 bool OverlapsCircle(const RigidBody& body, Vector2 center, float radius) {
     if (!body.shape) throw std::invalid_argument("Spatial queries require a body shape.");
+    Validate(center); ValidateRadius(radius);
+    if (body.IsCompound())
+        return AnyPartNear(body, {center, center, radius}, [&](const Shape& part, Vector2 at, float angle) {
+            return OverlapsCircle(part, center, radius, at, angle);
+        });
     return OverlapsCircle(*body.shape, center, radius, body.GetPosition(), body.GetOrientation());
 }
 std::optional<RayHit> RayCast(const Shape& shape, Vector2 start, Vector2 end,
@@ -406,19 +482,15 @@ std::optional<RayHit> RayCast(const Shape& shape, Vector2 start, Vector2 end,
             ToFloat(transform.Rotate(hit->normal))};
     }
     if (shape.type == ShapeType::COMPOUND) {
-        std::optional<RayHit> best;
-        AnyPart(shape, transform, orientation, [&](const Shape& part, Vector2 at, float angle) {
-            const auto hit = RayCast(part, start, end, at, angle);
-            // Starting inside any part is starting inside the body.
-            if (hit && (!best || hit->fraction < best->fraction || (hit->normal.x == 0 && hit->normal.y == 0))) best = hit;
-            return best && best->normal.x == 0 && best->normal.y == 0;
-        });
-        return best;
+        return RayParts(start, end, [&](auto&& visit) { AnyPart(shape, transform, orientation, visit); });
     }
     throw std::invalid_argument("Spatial queries require a Circle, convex Polygon, Capsule or Compound.");
 }
 std::optional<RayHit> RayCast(const RigidBody& body, Vector2 start, Vector2 end) {
     if (!body.shape) throw std::invalid_argument("Spatial queries require a body shape.");
+    Validate(start); Validate(end);
+    if (body.IsCompound())
+        return RayParts(start, end, [&](auto&& visit) { AnyPartNear(body, {start, end, 0}, visit); });
     return RayCast(*body.shape, start, end, body.GetPosition(), body.GetOrientation());
 }
 std::optional<SweptCircleHit> SweepCircle(const Shape& shape, Vector2 start, Vector2 end,
@@ -453,13 +525,7 @@ std::optional<SweptCircleHit> SweepCircle(const Shape& shape, Vector2 start, Vec
             transform.World(hit->contact), ToFloat(transform.Rotate(hit->normal))};
     }
     if (shape.type == ShapeType::COMPOUND) {
-        std::optional<SweptCircleHit> best;
-        AnyPart(shape, transform, orientation, [&](const Shape& part, Vector2 at, float angle) {
-            const auto hit = SweepCircle(part, start, end, radius, at, angle);
-            if (hit && (!best || hit->fraction < best->fraction)) best = hit;
-            return false;
-        });
-        return best;
+        return SweepParts(start, end, radius, [&](auto&& visit) { AnyPart(shape, transform, orientation, visit); });
     }
     throw std::invalid_argument("Spatial queries require a Circle, convex Polygon, Capsule or Compound.");
 }
@@ -494,7 +560,7 @@ std::optional<ShapeHit> ShapeCast(const RigidBody& target, const Shape& shape, V
     const Detail::CcdMotion still{PoseOf(target.GetPosition(), target.GetOrientation()), 0, 0, 0};
     std::optional<ShapeHit> best;
     const auto movers = Proxies(shape);
-    for (const auto& p : Proxies(*target.shape))
+    for (const auto& p : ProxiesNear(target, shape, start, angle, translation))
         for (const auto& q : movers) {
             const auto now = Detail::ComputeSeparation(p, still.pose, q, moving.pose);
             if (now.distance <= 0) return ShapeHit{0, start, ToFloat({now.bx, now.by}), {}};
@@ -511,6 +577,11 @@ std::optional<ShapeHit> ShapeCast(const RigidBody& target, const Shape& shape, V
 }
 std::optional<SweptCircleHit> SweepCircle(const RigidBody& body, Vector2 start, Vector2 end, float radius) {
     if (!body.shape) throw std::invalid_argument("Spatial queries require a body shape.");
+    Validate(start); Validate(end); ValidateRadius(radius);
+    if (body.IsCompound() && radius > 0) {
+        if (OverlapsCircle(body, start, radius)) return SweptCircleHit{0, start, start, {}};
+        return SweepParts(start, end, radius, [&](auto&& visit) { AnyPartNear(body, {start, end, radius}, visit); });
+    }
     return SweepCircle(*body.shape, start, end, radius, body.GetPosition(), body.GetOrientation());
 }
 namespace {
@@ -518,8 +589,9 @@ template<class Scene>
 std::vector<RigidBodyPtr> PointResults(const Scene& world, Vector2 point, QueryFilter filter) {
     Validate(point);
     std::vector<RigidBodyPtr> result;
+    const Detail::Region region(point, point, 0);
     for (const auto& body : world.getBodies())
-        if (Matches(*body, filter) && ContainsPoint(*body, point)) result.push_back(body);
+        if (region.mayTouch(*body) && Matches(*body, filter) && ContainsPoint(*body, point)) result.push_back(body);
     std::sort(result.begin(), result.end(), [](const RigidBodyPtr& a, const RigidBodyPtr& b) {
         return a->GetId() < b->GetId();
     });
@@ -529,8 +601,9 @@ template<class Scene>
 std::vector<RigidBodyPtr> CircleResults(const Scene& world, Vector2 center, float radius, QueryFilter filter) {
     Validate(center); ValidateRadius(radius);
     std::vector<RigidBodyPtr> result;
+    const Detail::Region region(center, center, radius);
     for (const auto& body : world.getBodies())
-        if (Matches(*body, filter) && OverlapsCircle(*body, center, radius)) result.push_back(body);
+        if (region.mayTouch(*body) && Matches(*body, filter) && OverlapsCircle(*body, center, radius)) result.push_back(body);
     std::sort(result.begin(), result.end(), [](const RigidBodyPtr& a, const RigidBodyPtr& b) {
         return a->GetId() < b->GetId();
     });
@@ -540,8 +613,9 @@ template<class Scene>
 std::vector<WorldRayHit> RayResults(const Scene& world, Vector2 start, Vector2 end, QueryFilter filter) {
     Validate(start); Validate(end);
     std::vector<WorldRayHit> result;
+    const Detail::Region region(start, end, 0);
     for (const auto& body : world.getBodies()) {
-        if (!Matches(*body, filter)) continue;
+        if (!region.mayTouch(*body) || !Matches(*body, filter)) continue;
         if (const auto hit = RayCast(*body, start, end)) result.push_back({body, *hit});
     }
     std::sort(result.begin(), result.end(), Earlier);
@@ -551,8 +625,9 @@ template<class Scene>
 std::optional<WorldRayHit> NearestRay(const Scene& world, Vector2 start, Vector2 end, QueryFilter filter) {
     Validate(start); Validate(end);
     std::optional<WorldRayHit> result;
+    const Detail::Region region(start, end, 0);
     for (const auto& body : world.getBodies()) {
-        if (!Matches(*body, filter)) continue;
+        if (!region.mayTouch(*body) || !Matches(*body, filter)) continue;
         if (const auto hit = RayCast(*body, start, end)) {
             WorldRayHit candidate{body, *hit};
             if (!result || Earlier(candidate, *result)) result = candidate;
@@ -565,8 +640,9 @@ std::vector<WorldSweptCircleHit> SweepResults(const Scene& world, Vector2 start,
     float radius, QueryFilter filter) {
     Validate(start); Validate(end); ValidateRadius(radius);
     std::vector<WorldSweptCircleHit> result;
+    const Detail::Region region(start, end, radius);
     for (const auto& body : world.getBodies()) {
-        if (!Matches(*body, filter)) continue;
+        if (!region.mayTouch(*body) || !Matches(*body, filter)) continue;
         if (const auto hit = SweepCircle(*body, start, end, radius)) result.push_back({body, *hit});
     }
     std::sort(result.begin(), result.end(), EarlierSweep);
@@ -577,8 +653,9 @@ std::optional<WorldSweptCircleHit> NearestSweep(const Scene& world, Vector2 star
     float radius, QueryFilter filter) {
     Validate(start); Validate(end); ValidateRadius(radius);
     std::optional<WorldSweptCircleHit> result;
+    const Detail::Region region(start, end, radius);
     for (const auto& body : world.getBodies()) {
-        if (!Matches(*body, filter)) continue;
+        if (!region.mayTouch(*body) || !Matches(*body, filter)) continue;
         if (const auto hit = SweepCircle(*body, start, end, radius)) {
             WorldSweptCircleHit candidate{body, *hit};
             if (!result || EarlierSweep(candidate, *result)) result = candidate;
@@ -593,30 +670,30 @@ std::vector<RigidBodyPtr> BoxResults(const Scene& world, Vector2 lower, Vector2 
     AABB box;
     box.min = lower;
     box.max = upper;
+    const Detail::Region region = Around(box);
     std::vector<RigidBodyPtr> result;
     for (const auto& body : world.getBodies())
-        if (body->GetAABB().IsOverlapping(box) && Matches(*body, filter)) result.push_back(body);
+        if (region.mayTouch(*body) && body->GetAABB().IsOverlapping(box) && Matches(*body, filter)) result.push_back(body);
     std::sort(result.begin(), result.end(), [](const RigidBodyPtr& a, const RigidBodyPtr& b) { return a->GetId() < b->GetId(); });
     return result;
 }
-// Bounds of the shape's whole path, for a quick rejection.
-AABB PathBounds(const Shape& shape, Vector2 start, float angle, Vector2 translation) {
-    const RigidBody stand(shape, Material{}, start, true);
-    RigidBody& posed = const_cast<RigidBody&>(stand);
-    posed.SetOrientation(angle);
-    AABB box = posed.GetAABB();
-    box.min = {box.min.x + std::min(translation.x, 0.0f), box.min.y + std::min(translation.y, 0.0f)};
-    box.max = {box.max.x + std::max(translation.x, 0.0f), box.max.y + std::max(translation.y, 0.0f)};
-    return box;
+bool OverlapsBody(const RigidBody& body, const Shape& shape, Vector2 position, float angle) {
+    const Detail::CcdPose bodyPose = PoseOf(body.GetPosition(), body.GetOrientation()), pose = PoseOf(position, angle);
+    const auto parts = Proxies(shape);
+    for (const auto& p : ProxiesNear(body, shape, position, angle, {}))
+        for (const auto& q : parts)
+            if (Detail::ComputeSeparation(p, bodyPose, q, pose).distance <= 0) return true;
+    return false;
 }
 template<class Scene>
 std::vector<RigidBodyPtr> ShapeResults(const Scene& world, const Shape& shape, Vector2 position, float angle,
     const QueryFilter& filter) {
     const AABB box = PathBounds(shape, position, angle, {});
+    const Detail::Region region = Around(box);
     std::vector<RigidBodyPtr> result;
     for (const auto& body : world.getBodies())
-        if (body->GetAABB().IsOverlapping(box) && Matches(*body, filter)
-            && Overlaps(*body->shape, body->GetPosition(), body->GetOrientation(), shape, position, angle)) result.push_back(body);
+        if (region.mayTouch(*body) && body->GetAABB().IsOverlapping(box) && Matches(*body, filter)
+            && OverlapsBody(*body, shape, position, angle)) result.push_back(body);
     std::sort(result.begin(), result.end(), [](const RigidBodyPtr& a, const RigidBodyPtr& b) { return a->GetId() < b->GetId(); });
     return result;
 }
@@ -625,9 +702,10 @@ std::vector<WorldShapeHit> CastResults(const Scene& world, const Shape& shape, V
     Vector2 translation, const QueryFilter& filter) {
     Validate(translation);
     const AABB box = PathBounds(shape, start, angle, translation);
+    const Detail::Region region = Around(box);
     std::vector<WorldShapeHit> result;
     for (const auto& body : world.getBodies()) {
-        if (!body->GetAABB().IsOverlapping(box) || !Matches(*body, filter)) continue;
+        if (!region.mayTouch(*body) || !body->GetAABB().IsOverlapping(box) || !Matches(*body, filter)) continue;
         if (const auto hit = ShapeCast(*body, shape, start, angle, translation)) result.push_back({body, *hit});
     }
     std::sort(result.begin(), result.end(), [](const WorldShapeHit& a, const WorldShapeHit& b) {

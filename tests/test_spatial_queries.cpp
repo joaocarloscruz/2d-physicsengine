@@ -1,5 +1,6 @@
 #include "catch_amalgamated.hpp"
 #include "physics/physics.h"
+#include <random>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -335,4 +336,67 @@ TEST_CASE("Extreme finite geometry avoids float overflow and quadratic cancellat
     REQUIRE(hit);
     REQUIRE(hit->point.x == -tiny.GetRadius());
     CheckVector(hit->normal, {-1, 0});
+}
+
+TEST_CASE("World queries find what testing every body finds", "[spatial][game]") {
+    std::mt19937 random(7);
+    const auto pick = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
+    for (const float far : {0.0f, 3000.0f}) { // rounding matters away from the origin
+        World world;
+        std::vector<Vector2> hills;
+        for (int i = 0; i <= 60; ++i) hills.push_back({far + i * 0.7f, pick(-1, 1)});
+        world.addBody(std::make_shared<RigidBody>(Compound::Terrain(hills, 1.5f), Material{}, Vector2{}, true));
+        for (int i = 0; i < 120; ++i) {
+            const Vector2 at{far + pick(0, 40), pick(-3, 15)};
+            std::unique_ptr<Shape> shape;
+            if (i % 4 == 0) shape = std::make_unique<Circle>(pick(0.1f, 1));
+            else if (i % 4 == 1) shape = std::make_unique<Capsule>(pick(0.1f, 2), pick(0.1f, 0.5f));
+            else if (i % 4 == 2) shape = std::make_unique<Polygon>(std::vector<Vector2>{{1, 1}, {2.5f, 1}, {2, 2}}); // off its origin
+            else shape = std::make_unique<Compound>(Compound::FromOutline({{0, 0}, {2, 0}, {2, 1}, {1, 1}, {1, 2}, {0, 2}}));
+            auto body = std::make_shared<RigidBody>(*shape, Material{}, at);
+            body->SetOrientation(pick(-3, 3));
+            world.addBody(body);
+        }
+        std::size_t found = 0;
+        for (int i = 0; i < 300; ++i) {
+            const Vector2 a{far + pick(-3, 43), pick(-4, 16)}, d{pick(-12, 12), pick(-12, 12)}, b = a + d;
+            const float radius = pick(0.05f, 1.5f), angle = pick(-3, 3);
+            const Capsule probe(0.4f, 0.2f);
+            std::size_t points = 0, circles = 0, rays = 0, sweeps = 0, shapes = 0, casts = 0;
+            double nearestRay = 2, nearestSweep = 2, nearestCast = 2;
+            for (const auto& body : world.getBodies()) {
+                // Through the shape: no rejection and no part lookup.
+                const Shape& s = *body->shape;
+                const Vector2 p = body->position;
+                const float o = body->orientation;
+                points += ContainsPoint(s, a, p, o);
+                circles += OverlapsCircle(s, a, radius, p, o);
+                if (const auto hit = RayCast(s, a, b, p, o)) { ++rays; nearestRay = std::min(nearestRay, hit->fraction); }
+                if (const auto hit = SweepCircle(s, a, b, radius, p, o)) { ++sweeps; nearestSweep = std::min(nearestSweep, hit->fraction); }
+                shapes += Overlaps(s, p, o, probe, a, angle);
+                if (const auto hit = ShapeCast(*body, probe, a, angle, d)) { ++casts; nearestCast = std::min(nearestCast, hit->fraction); }
+            }
+            CAPTURE(far, i);
+            REQUIRE(QueryPoint(world, a).size() == points);
+            REQUIRE(QueryCircle(world, a, radius).size() == circles);
+            REQUIRE(RayCastAll(world, a, b).size() == rays);
+            REQUIRE(SweepCircleAll(world, a, b, radius).size() == sweeps);
+            REQUIRE(QueryShape(world, probe, a, angle).size() == shapes);
+            REQUIRE(ShapeCastAll(world, probe, a, angle, d).size() == casts);
+            const auto ray = RayCastNearest(world, a, b);
+            REQUIRE(ray.has_value() == (rays > 0));
+            if (ray) REQUIRE(ray->hit.fraction == nearestRay);
+            const auto sweep = SweepCircleNearest(world, a, b, radius);
+            if (sweep) REQUIRE(sweep->hit.fraction == nearestSweep);
+            const auto cast = ShapeCastNearest(world, probe, a, angle, d);
+            if (cast) REQUIRE(cast->hit.fraction == nearestCast);
+            std::size_t boxes = 0;
+            const Vector2 low{std::min(a.x, b.x), std::min(a.y, b.y)}, high{std::max(a.x, b.x), std::max(a.y, b.y)};
+            AABB box; box.min = low; box.max = high;
+            for (const auto& body : world.getBodies()) boxes += body->GetAABB().IsOverlapping(box);
+            REQUIRE(QueryAABB(world, low, high).size() == boxes);
+            found += rays + shapes + points;
+        }
+        REQUIRE(found > 300);
+    }
 }

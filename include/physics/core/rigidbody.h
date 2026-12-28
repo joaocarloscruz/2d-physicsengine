@@ -19,6 +19,7 @@ namespace PhysicsEngine {
         RigidBody* PartBody(const RigidBody& body, std::size_t index);
         const std::vector<AABB>& PartBounds(const RigidBody& body);
         void PartsNear(const RigidBody& body, const AABB& box, std::vector<std::size_t>& parts);
+        double Reach(const RigidBody& body);
     }
 
     class RigidBody {
@@ -176,6 +177,7 @@ namespace PhysicsEngine {
         friend class World;
         friend RigidBody* Detail::PartBody(const RigidBody& body, std::size_t index);
         friend const std::vector<AABB>& Detail::PartBounds(const RigidBody& body);
+        friend double Detail::Reach(const RigidBody& body);
         friend void Detail::PartsNear(const RigidBody& body, const AABB& box, std::vector<std::size_t>& parts);
 
         void Integrate(float deltaTime, const SimulationConfig& config);
@@ -201,6 +203,8 @@ namespace PhysicsEngine {
 
         static std::atomic<std::uint64_t> nextId;
         const std::uint64_t id;
+        // No point of the shape is further from the origin of the body.
+        double reach = 0;
         // Stand-ins for the parts of a Compound, posed on demand.
         std::vector<std::unique_ptr<RigidBody>> parts;
         mutable std::vector<AABB> partBounds;

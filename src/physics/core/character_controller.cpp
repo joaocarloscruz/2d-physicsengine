@@ -83,8 +83,9 @@ struct CharacterController::Sweep {
         box.min = Float(at - reach - D2{radius, radius + half});
         box.max = Float(at + reach + D2{radius, radius + half});
         std::vector<std::size_t> near;
+        const Detail::Region region(Float(at), Float(at), std::hypot(reach.x + radius, reach.y + radius + half) + 1e-6 * (std::abs(at.x) + std::abs(at.y)));
         for (const RigidBodyPtr& other : c.world->getBodies()) {
-            if (other == c.body || other->IsSensor() || other == c.dropping || !c.body->CanCollideWith(*other)
+            if (!region.mayTouch(*other) || other == c.body || other->IsSensor() || other == c.dropping || !c.body->CanCollideWith(*other)
                 || !other->GetAABB().IsOverlapping(box) || (c.filter && !c.filter(*other))) continue;
             Obstacle obstacle;
             obstacle.body = other;
