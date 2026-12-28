@@ -242,7 +242,7 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chrome # preinstalled on the runner
         run: |
-          npm install --prefix "$RUNNER_TEMP/playwright" --no-save playwright@1.56.1
+          npm install --prefix "$RUNNER_TEMP/playwright" --no-save playwright@1.66.1
           NODE_PATH="$RUNNER_TEMP/playwright/node_modules" node build-wasm/wasm/browser-test.cjs
 
       - name: Drive the web playground in Firefox and WebKit
@@ -251,8 +251,11 @@ jobs:
         run: |
           "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps firefox webkit
           export NODE_PATH="$RUNNER_TEMP/playwright/node_modules"
-          PLAYWRIGHT_BROWSER=firefox node build-wasm/wasm/browser-test.cjs
-          PLAYWRIGHT_BROWSER=webkit node build-wasm/wasm/browser-test.cjs
+          failed=0 # run both, whatever the first one finds
+          for browser in firefox webkit; do
+            PLAYWRIGHT_BROWSER=$browser node build-wasm/wasm/browser-test.cjs || failed=1
+          done
+          exit $failed
 
   sanitizers:
     name: Address and undefined behavior sanitizers
