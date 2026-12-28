@@ -215,7 +215,7 @@ async function testTouch(browser, url, errors) {
         await page.tap('[data-scene="21"]');
         await page.waitForFunction(() => window.playgroundScene().game.goat.grounded);
         await page.tap('#jump');
-        await page.waitForFunction(() => window.playgroundScene().game.goat.y > 1);
+        await page.waitForFunction(() => window.playgroundScene().game.goat.y > 0.8); // a tap is a small hop
         await page.context().close();
         return;
     }

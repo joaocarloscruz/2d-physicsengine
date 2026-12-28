@@ -236,24 +236,43 @@ jobs:
             node build-wasm/wasm/scenes-test.cjs
           fi
 
-      - name: Drive the web playground in Chrome
-        if: matrix.profile == 'optimized'
+      # What people run is the production build, so that is what the browsers get.
+      - name: Assemble and check the npm package
+        if: matrix.profile == 'production'
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          cmake --build build-wasm --target physics_npm_package --parallel 2
+          node packages/npm/check.cjs build-wasm/npm
+          mkdir -p "$RUNNER_TEMP/user" && cd "$RUNNER_TEMP/user"
+          echo '{"private": true}' > package.json
+          npm pack "$GITHUB_WORKSPACE/build-wasm/npm"
+          npm install --no-save ./2d-physicsengine-*.tgz typescript@5.9.3
+          cp "$GITHUB_WORKSPACE"/packages/npm/types-test.* .
+          npx tsc --noEmit --strict --target esnext --module nodenext types-test.mts types-test.cts
+          cp -r node_modules/2d-physicsengine/starter my-game
+
+      - name: Keep the npm package
+        if: matrix.profile == 'production'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/user/2d-physicsengine-*.tgz
+
+      - name: Play in Chrome, Firefox and WebKit
+        if: matrix.profile == 'production'
         shell: bash
         env:
           PLAYWRIGHT_CHANNEL: chrome # preinstalled on the runner
         run: |
           npm install --prefix "$RUNNER_TEMP/playwright" --no-save playwright@1.66.1
-          NODE_PATH="$RUNNER_TEMP/playwright/node_modules" node build-wasm/wasm/browser-test.cjs
-
-      - name: Drive the web playground in Firefox and WebKit
-        if: matrix.profile == 'optimized'
-        shell: bash
-        run: |
-          "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps firefox webkit
           export NODE_PATH="$RUNNER_TEMP/playwright/node_modules"
-          failed=0 # run both, whatever the first one finds
-          for browser in firefox webkit; do
-            PLAYWRIGHT_BROWSER=$browser node build-wasm/wasm/browser-test.cjs || failed=1
+          "$NODE_PATH/.bin/playwright" install --with-deps firefox webkit
+          failed=0 # run them all, whatever the first one finds
+          for browser in chromium firefox webkit; do
+            export PLAYWRIGHT_BROWSER=$browser
+            node build-wasm/wasm/browser-test.cjs || failed=1
+            node packages/npm/starter-test.cjs "$RUNNER_TEMP/user" || failed=1
           done
           exit $failed
 

@@ -918,6 +918,33 @@ emrun .\build-wasm\wasm\index.html
 The same directory also holds an interactive [web playground](web-playground.md)
 (`playground.html`) and its Node test, `scenes-test.cjs`.
 
+## npm package
+
+After the build above, assemble the package and pack it:
+
+```bash
+cmake --build build-wasm --target physics_npm_package
+```
+
+```bash
+npm pack ./build-wasm/npm
+```
+
+That gives `2d-physicsengine-<version>.tgz`, which a project can install by its path.
+The CI job "WebAssembly (production)" keeps the same file as its `npm-package`
+artifact. The package is not on npmjs.com; whoever owns the name there publishes it with
+`npm publish build-wasm/npm`.
+
+The package holds one binary, a loader for browsers and module workers
+(`physics_engine.mjs`), one for Node (`physics_engine.cjs`), TypeScript types and a
+[starter game](../packages/npm/starter/game.js). Its
+[README](../packages/npm/README.md) covers bundlers. Build it without
+`PHYSICS_WASM_BOUNDARY_TEST_PROBES`, which would put test helpers in it.
+
+The types in `packages/npm/index.d.mts` are written by hand.
+`node packages/npm/check.cjs build-wasm/npm` compares them with the module, so a new
+binding without a type fails, and so does a type for something that is gone.
+
 ## JavaScript API
 
 The module exposes `Engine`, `Circle`, `Polygon`, `Capsule`, `RigidBody`,

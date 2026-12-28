@@ -162,16 +162,22 @@ over the game. `bounds`, `centers` and `velocities` add more.
   only pays for the segments near it.
 - Remove what left the level. Bodies that fall forever keep being simulated.
 - CCD is for small fast things. Leave it off elsewhere.
+- Queries and characters skip what is out of their reach. Rays that end where they need
+  to are cheaper than rays across the whole level.
 - [Reference timings](getting-started.md#performance).
 
 ## In JavaScript
 
-The same things, with factories that return handles. Every handle is deleted once.
+The [npm package](webassembly.md#npm-package) has a small platform game to copy, in
+`starter/`, and TypeScript types. The same things as above are there, with factories that
+return handles. Every handle is deleted once.
 There is no `setBeforeStep`: step in a loop of your own when something has to happen
 before each step.
 
 ```javascript
-const physics = await createPhysicsEngineModule();
+import createPhysicsEngine from '2d-physicsengine';
+
+const physics = await createPhysicsEngine();
 const engine = new physics.Engine();
 physics.addGravity(engine, {x: 0, y: -9.81});
 engine.enableCollisionEvents(true);

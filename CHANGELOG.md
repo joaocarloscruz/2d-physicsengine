@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.0
+
+Existing code compiles unchanged and simulations give the same results as in 1.3.0.
+
+- An npm package with TypeScript types for the whole JavaScript API, loaders for Node,
+  browsers, module workers and bundlers, and a starter game to copy. See
+  [npm package](docs/webassembly.md#npm-package). It is built here and not on
+  npmjs.com yet.
+- World queries and `CharacterController` skip bodies that are out of reach before any
+  exact test, and look at only the nearby parts of a `Compound`. In a level with 500
+  bodies and 60 characters that each cast a ray per frame, that work went from 20 ms to
+  1.4 ms a frame. Results are the same.
+- The web playground and the starter game are tested in Firefox and WebKit, the engine
+  of Safari, as well as in Chrome.
+
 ## 1.3.0
 
 Everything a 2D game usually needs from its physics. Existing code compiles unchanged.

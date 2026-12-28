@@ -1,0 +1,23 @@
+{
+  "name": "2d-physicsengine",
+  "version": "@PROJECT_VERSION@",
+  "description": "2D rigid-body physics for games, in WebAssembly: character controller, terrain, joints, water, explosions, ray casts, save and restore. With TypeScript types.",
+  "keywords": ["physics", "2d", "game", "engine", "webassembly", "wasm", "rigid-body", "character-controller", "platformer"],
+  "license": "MIT",
+  "author": "João Cruz",
+  "homepage": "https://github.com/joaocarloscruz/2d-physicsengine#readme",
+  "repository": {"type": "git", "url": "git+https://github.com/joaocarloscruz/2d-physicsengine.git", "directory": "packages/npm"},
+  "bugs": "https://github.com/joaocarloscruz/2d-physicsengine/issues",
+  "exports": {
+    ".": {
+      "import": {"types": "./index.d.mts", "node": "./physics_engine.node.mjs", "default": "./physics_engine.mjs"},
+      "require": {"types": "./index.d.cts", "default": "./physics_engine.cjs"}
+    },
+    "./physics_engine.wasm": "./physics_engine.wasm",
+    "./package.json": "./package.json"
+  },
+  "types": "./index.d.mts",
+  "files": ["physics_engine.*", "index.d.*", "starter"],
+  "sideEffects": false,
+  "engines": {"node": ">=18"}
+}

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(PhysicsEngine VERSION 1.3.0 LANGUAGES CXX)
+project(PhysicsEngine VERSION 1.4.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(CTest)
@@ -302,6 +302,33 @@ if(EMSCRIPTEN)
     endforeach()
     add_custom_target(physics_wasm_assets DEPENDS ${WASM_ASSET_OUTPUTS})
     add_dependencies(physics_engine_wasm physics_wasm_assets)
+
+    # --- npm package, on request: the same objects linked once more as an ES
+    # module for browsers and workers. Node keeps the loader above. Both load the
+    # same binary, which the comparison below makes sure of.
+    add_executable(physics_engine_esm EXCLUDE_FROM_ALL $<TARGET_OBJECTS:physics_engine_wasm>)
+    target_link_libraries(physics_engine_esm PRIVATE
+        $<TARGET_PROPERTY:physics_engine_wasm,LINK_LIBRARIES>)
+    target_link_options(physics_engine_esm PRIVATE
+        $<TARGET_PROPERTY:physics_engine_wasm,LINK_OPTIONS> "-sEXPORT_ES6=1" "-sENVIRONMENT=web,worker")
+    set_target_properties(physics_engine_esm PROPERTIES OUTPUT_NAME "physics_engine" SUFFIX ".mjs"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/esm")
+    set(NPM_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/packages/npm")
+    set(NPM_OUTPUT "${CMAKE_BINARY_DIR}/npm")
+    configure_file("${NPM_SOURCE}/package.json.in" "${CMAKE_BINARY_DIR}/npm-package.json" @ONLY)
+    add_custom_target(physics_npm_package
+        COMMAND ${CMAKE_COMMAND} -E compare_files
+            "${WASM_OUTPUT_DIRECTORY}/physics_engine.wasm" "${CMAKE_BINARY_DIR}/esm/physics_engine.wasm"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${NPM_OUTPUT}"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${NPM_SOURCE}/starter" "${NPM_OUTPUT}/starter"
+        COMMAND ${CMAKE_COMMAND} -E copy "${NPM_SOURCE}/README.md" "${NPM_SOURCE}/index.d.mts"
+            "${NPM_SOURCE}/index.d.cts" "${NPM_SOURCE}/physics_engine.node.mjs" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+            "${CMAKE_BINARY_DIR}/esm/physics_engine.mjs" "${CMAKE_BINARY_DIR}/esm/physics_engine.wasm" "${NPM_OUTPUT}"
+        COMMAND ${CMAKE_COMMAND} -E copy "${WASM_OUTPUT_DIRECTORY}/physics_engine.js" "${NPM_OUTPUT}/physics_engine.cjs"
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/npm-package.json" "${NPM_OUTPUT}/package.json"
+        DEPENDS physics_engine_wasm physics_engine_esm
+        COMMENT "Assembling the npm package in ${NPM_OUTPUT}"
+        VERBATIM)
 elseif(BUILD_TESTING)
     # --- Native Test Executable
     # Visual Studio project names are case-insensitive: run_tests would collide

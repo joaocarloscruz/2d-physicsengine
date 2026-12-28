@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My game</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #f6c98f; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  p { position: fixed; left: 16px; top: 16px; margin: 0; padding: 6px 14px; border-radius: 10px; background: #fff3dfe6;
+      font: 600 18px/1.4 system-ui, sans-serif; color: #3d2436; }
+</style>
+<canvas id="view"></canvas>
+<p id="hud">Loading…</p>
+<!-- With a bundler, remove the import map: it finds the package by itself. -->
+<script type="importmap">
+  {"imports": {"2d-physicsengine": "../node_modules/2d-physicsengine/physics_engine.mjs"}}
+</script>
+<script type="module" src="game.js"></script>
+</html>

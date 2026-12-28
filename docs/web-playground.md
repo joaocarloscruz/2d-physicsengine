@@ -65,7 +65,8 @@ Six tests go further:
   rope never stretches past 4 m and goes slack, the spring changes length, and the
   suspension rig travels inside its stops.
 
-`browser-test.cjs` loads the page itself in Chromium. It needs
+`browser-test.cjs` loads the page itself, in Chromium or in the
+browser that `PLAYWRIGHT_BROWSER` names (`firefox`, `webkit`). It needs
 [Playwright](https://playwright.dev) where Node can find it, which the engine does
 not otherwise depend on, and works with any WebAssembly build:
 
@@ -228,8 +229,9 @@ are MathML.
 
 ## Limits
 
-- The page is tested in Chromium only, with emulated touch; Firefox, Safari and
-  physical phones are untested.
+- The page is tested in Chromium, Firefox and WebKit, the engine of Safari. Dragging
+  and pinching with fingers are tested in Chromium only, with emulated touch. Safari
+  itself and physical phones are untested.
 - At most 500 bodies exist at once; further spawns are ignored.
 - Dragging works only while the simulation runs; a paused scene does not move.
 - Below about 10 fps the simulation runs slower than real time instead of
