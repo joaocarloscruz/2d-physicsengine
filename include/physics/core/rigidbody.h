@@ -62,14 +62,14 @@ namespace PhysicsEngine {
 
         // getters
 
-        float GetMass() const;
-        float GetInertia() const;
-        float GetInverseMass() const;
-        float GetInverseInertia() const;
-        Vector2 GetPosition() const;
-        float GetOrientation() const;
-        Vector2 GetVelocity() const;
-        float GetAngularVelocity() const;
+        float GetMass() const { return mass; }
+        float GetInertia() const { return inertia; }
+        float GetInverseMass() const { return inverseMass; }
+        float GetInverseInertia() const { return inverseInertia; }
+        Vector2 GetPosition() const { return position; }
+        float GetOrientation() const { return orientation; }
+        Vector2 GetVelocity() const { return velocity; }
+        float GetAngularVelocity() const { return angularVelocity; }
         Vector2 GetVelocityAtPoint(const Vector2& worldPoint) const;
         // Between the body's frame (origin at its centre) and the world.
         Vector2 GetWorldPoint(const Vector2& localPoint) const;
@@ -81,13 +81,13 @@ namespace PhysicsEngine {
         // FixedStepResult::interpolationAlpha.
         Vector2 GetInterpolatedPosition(double alpha) const;
         float GetInterpolatedOrientation(double alpha) const;
-        Vector2 GetForce() const;
-        float GetTorque() const;
+        Vector2 GetForce() const { return force; }
+        float GetTorque() const { return torque; }
         Vector2 GetAcceleration() const;
         AABB GetAABB() const;
-        std::uint64_t GetId() const;
-        std::uint32_t GetCollisionCategoryBits() const;
-        std::uint32_t GetCollisionMaskBits() const;
+        std::uint64_t GetId() const { return id; }
+        std::uint32_t GetCollisionCategoryBits() const { return collisionCategoryBits; }
+        std::uint32_t GetCollisionMaskBits() const { return collisionMaskBits; }
         // Bodies in the same nonzero group collide always (positive group) or
         // never (negative: the limbs of one ragdoll) whatever their category
         // and mask bits say. Default 0: the bits decide.
@@ -96,10 +96,10 @@ namespace PhysicsEngine {
         bool CanCollideWith(const RigidBody& other) const;
 
         // Number of convex parts: 1 unless the shape is a Compound.
-        bool IsCompound() const { return !parts.empty(); }
-        std::size_t GetPartCount() const { return parts.empty() ? 1 : parts.size(); }
+        bool IsCompound() const { return compound; }
+        std::size_t GetPartCount() const;
 
-        bool IsStatic() const;
+        bool IsStatic() const { return isStatic; }
         // Freezes a dynamic body in place or sets a static one free (a
         // platform that falls once stepped on). A body built static gets its
         // mass from its material when it is first freed; one that was dynamic
@@ -203,38 +203,35 @@ namespace PhysicsEngine {
 
         static std::atomic<std::uint64_t> nextId;
         const std::uint64_t id;
-        // No point of the shape is further from the origin of the body.
-        double reach = 0;
-        // Stand-ins for the parts of a Compound, posed on demand.
-        std::vector<std::unique_ptr<RigidBody>> parts;
-        mutable std::vector<AABB> partBounds;
-        mutable AABB partsBounds; // around all of them
-        // Parts by the left edge of their bounds, and the rightmost edge of
-        // the parts up to each (see Detail::PartsNear).
-        mutable std::vector<std::size_t> partOrder;
-        mutable std::vector<float> partReach;
-        mutable Vector2 partBoundsPosition;
-        mutable float partBoundsOrientation = 0;
-        float dynamicMass = 0; // mass to return to after SetStatic(true)
-        float gravityScale = 1, linearDamping = 0, angularDamping = 0, surfaceSpeed = 0;
-        Vector2 oneWayNormal{0, 1};
-        bool oneWay = false, ignoresOneWay = false;
-        int collisionGroup = 0;
-        bool isStatic;
-        bool kinematic = false;
-        bool fixedRotation = false;
-        bool ccdEnabled = false;
-        bool sensor = false;
-        std::uintptr_t userData = 0;
-        bool awake = true;
-        float sleepTime = 0;
-        bool applyingAutomaticForces = false;
-        bool contactWakeRequested = false;
+        // The step reads what comes first, for every body. What few bodies
+        // use is at the end or behind `parts`, so that it costs no cache.
         // Scratch for World::step: this body's index in the stepping world's
         // body list. Only a hint; World verifies it before use.
         std::size_t worldIndex = 0;
+        bool isStatic;
+        bool compound = false;
+        bool kinematic = false;
+        bool awake = true;
+        bool sensor = false;
+        bool ccdEnabled = false;
+        bool fixedRotation = false;
+        bool oneWay = false, ignoresOneWay = false;
+        bool applyingAutomaticForces = false;
+        bool contactWakeRequested = false;
         std::uint32_t collisionCategoryBits = 0x00000001u;
         std::uint32_t collisionMaskBits = 0xFFFFFFFFu;
+        int collisionGroup = 0;
+        float gravityScale = 1, linearDamping = 0, angularDamping = 0, surfaceSpeed = 0;
+        float sleepTime = 0;
+        // No point of the shape is further from the origin of the body.
+        double reach = 0;
+        // Stand-ins for the parts of a Compound and where they are; null for
+        // other shapes until something asks for their bounds as a list.
+        struct Parts;
+        mutable std::unique_ptr<Parts> parts;
+        Vector2 oneWayNormal{0, 1};
+        float dynamicMass = 0; // mass to return to after SetStatic(true)
+        std::uintptr_t userData = 0;
     };
 }
 

@@ -8,14 +8,16 @@ namespace PhysicsEngine {
     public:
         float x, y;
 
-        Vector2(float x = 0.0f, float y = 0.0f);
+        Vector2(float x = 0.0f, float y = 0.0f) : x(x), y(y) {}
 
-        Vector2 operator+(const Vector2& other) const;
-        Vector2 operator-(const Vector2& other) const;
-        Vector2 operator*(float scalar) const;
-        Vector2 operator/(float scalar) const;
-        bool operator==(const Vector2& other) const;
+        Vector2 operator+(const Vector2& other) const { return {x + other.x, y + other.y}; }
+        Vector2 operator-(const Vector2& other) const { return {x - other.x, y - other.y}; }
+        Vector2 operator*(float scalar) const { return {x * scalar, y * scalar}; }
+        Vector2 operator/(float scalar) const { return {x / scalar, y / scalar}; }
+        bool operator==(const Vector2& other) const { return x == other.x && y == other.y; }
 
+        // Defined once in the library, so that a caller built with other
+        // floating-point options (fused multiply-add) gets the same bits.
         float magnitude() const;
         float magnitudeSquared() const;
         Vector2 normalized() const;

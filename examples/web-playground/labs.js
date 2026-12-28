@@ -116,7 +116,7 @@
         s.lab = {
             title: 'Three shots at 12 m/s',
             formula: 'y = x tan \u03b8 \u2212 g x\u00b2 / (2 v\u00b2 cos\u00b2 \u03b8)',
-            math: '<mi>y</mi><mo>=</mo><mi>x</mi><mi>tan</mi><mspace width="0.17em"/><mi>θ</mi><mo>−</mo><mfrac><mrow><mi>g</mi><msup><mi>x</mi><mn>2</mn></msup></mrow><mrow><mn>2</mn><msup><mi>v</mi><mn>2</mn></msup><msup><mi>cos</mi><mspace width="0.17em"/><mn>2</mn></msup><mi>θ</mi></mrow></mfrac>',
+            math: '<mi>y</mi><mo>=</mo><mi>x</mi><mi>tan</mi><mspace width="0.17em"/><mi>θ</mi><mo>−</mo><mfrac><mrow><mi>g</mi><msup><mi>x</mi><mn>2</mn></msup></mrow><mrow><mn>2</mn><msup><mi>v</mi><mn>2</mn></msup><msup><mi>cos</mi><mn>2</mn></msup><mspace width="0.17em"/><mi>θ</mi></mrow></mfrac>',
             note: '30\u00b0 and 60\u00b0 land on the same spot. The dashed parabolas are drawn before anything moves.',
             validUntil: Math.max(...shots.map(shot => shot.flight)),
             guides: shots.map(shot => curve(0, shot.flight, 60, shot.at)),

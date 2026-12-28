@@ -12,6 +12,9 @@ Existing code compiles unchanged and simulations give the same results as in 1.3
   exact test, and look at only the nearby parts of a `Compound`. In a level with 500
   bodies and 60 characters that each cast a ray per frame, that work went from 20 ms to
   1.4 ms a frame. Results are the same.
+- A step is as fast as in 1.2.0 again, or slightly faster. In 1.3.0 every body carried
+  the bookkeeping of compound shapes, which took it from 152 to 320 bytes; it is 200 now.
+  Rebuild code that uses the shared library, because the class layout changed.
 - The web playground and the starter game are tested in Firefox and WebKit, the engine
   of Safari, as well as in Chrome.
 
@@ -50,7 +53,8 @@ Changed behaviour:
 - A static sensor now reports kinematic bodies that enter it. It used to ignore them
   like other static bodies.
 - Exported JSON can contain the new shape type `compound`.
-- A step costs 3 to 5% more than in 1.2.0 for scenes that use none of this.
+- A step costs more than in 1.2.0 for scenes that use none of this. These notes first
+  said 3 to 5%; later measurements gave 5 to 20%. Fixed in 1.4.0.
 
 ## 1.2.0
 

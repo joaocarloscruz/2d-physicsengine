@@ -53,8 +53,8 @@ namespace PhysicsEngine {
     }
 
     CollisionManifold Detail::CheckShapes(RigidBody* a, RigidBody* b, float margin) {
-        const std::size_t partsA = a->GetPartCount(), partsB = b->GetPartCount();
         if (a->IsCompound() || b->IsCompound()) {
+            const std::size_t partsA = a->GetPartCount(), partsB = b->GetPartCount();
             // The deepest of the part pairs stands for the whole pair.
             CollisionManifold deepest;
             for (std::size_t i = 0; i < partsA; ++i)
@@ -94,6 +94,7 @@ namespace PhysicsEngine {
     }
 
     CollisionManifold Detail::CheckParts(RigidBody* a, std::size_t partA, RigidBody* b, std::size_t partB, float margin) {
+        if (!a->IsCompound() && !b->IsCompound()) return CheckShapes(a, b, margin);
         RigidBody* const shapeA = PartBody(*a, partA);
         RigidBody* const shapeB = PartBody(*b, partB);
         CollisionManifold manifold = CheckShapes(shapeA, shapeB, margin);

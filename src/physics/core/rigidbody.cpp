@@ -86,6 +86,18 @@ namespace PhysicsEngine {
 
     std::atomic<std::uint64_t> RigidBody::nextId{1};
 
+    struct RigidBody::Parts {
+        std::vector<std::unique_ptr<RigidBody>> bodies; // posed on demand
+        std::vector<AABB> bounds;
+        AABB around; // all of them
+        // Parts by the left edge of their bounds, and the rightmost edge of
+        // the parts up to each (see Detail::PartsNear).
+        std::vector<std::size_t> order;
+        std::vector<float> reach;
+        Vector2 position; // of the body when the bounds were taken
+        float orientation = 0;
+    };
+
     RigidBody::RigidBody(const Shape* s, const Material& mat, const Vector2& pos, bool isStatic)
         : position(pos),
           orientation(0.0f),
@@ -123,19 +135,21 @@ namespace PhysicsEngine {
             else reach = std::numeric_limits<double>::infinity(); // not a shape known here
         }
         if (shape->type == ShapeType::COMPOUND) {
-            const auto* compound = dynamic_cast<const Compound*>(shape.get());
-            if (!compound) throw std::invalid_argument("RigidBody requires a valid Compound.");
+            const auto* outline = dynamic_cast<const Compound*>(shape.get());
+            if (!outline) throw std::invalid_argument("RigidBody requires a valid Compound.");
             // Static stand-ins: they only lend their outline and pose.
-            for (const auto& part : compound->GetParts())
-                parts.push_back(std::make_unique<RigidBody>(*part.shape, material, pos, true));
+            compound = true;
+            parts = std::make_unique<Parts>();
+            for (const auto& part : outline->GetParts())
+                parts->bodies.push_back(std::make_unique<RigidBody>(*part.shape, material, pos, true));
         }
     }
 
     RigidBody::~RigidBody() = default;
 
     RigidBody* Detail::PartBody(const RigidBody& body, std::size_t index) {
-        if (body.parts.empty()) return const_cast<RigidBody*>(&body);
-        RigidBody& part = *body.parts.at(index);
+        if (!body.IsCompound()) return const_cast<RigidBody*>(&body);
+        RigidBody& part = *body.parts->bodies.at(index);
         const auto& placed = static_cast<const Compound&>(*body.shape).GetParts()[index];
         if (placed.position.x == 0 && placed.position.y == 0) part.position = body.position;
         else part.position = body.GetWorldPoint(placed.position);
@@ -144,35 +158,41 @@ namespace PhysicsEngine {
         return &part;
     }
 
+    std::size_t RigidBody::GetPartCount() const { return IsCompound() ? parts->bodies.size() : 1; }
+
     const std::vector<AABB>& Detail::PartBounds(const RigidBody& body) {
         const std::size_t count = body.GetPartCount();
-        if (body.partBounds.size() != count || !(body.partBoundsPosition == body.position)
-            || body.partBoundsOrientation != body.orientation) {
-            body.partBounds.clear();
-            for (std::size_t i = 0; i < count; ++i) body.partBounds.push_back(PartBody(body, i)->GetAABB());
-            body.partsBounds = body.partBounds.front();
-            for (const AABB& box : body.partBounds) {
-                AABB& all = body.partsBounds;
+        if (!body.parts) body.parts = std::make_unique<RigidBody::Parts>();
+        RigidBody::Parts& parts = *body.parts;
+        if (parts.bounds.size() != count || !(parts.position == body.position) || parts.orientation != body.orientation) {
+            parts.bounds.clear();
+            for (std::size_t i = 0; i < count; ++i) parts.bounds.push_back(PartBody(body, i)->GetAABB());
+            AABB& all = parts.around = parts.bounds.front();
+            for (const AABB& box : parts.bounds) {
                 all.min = {std::min(all.min.x, box.min.x), std::min(all.min.y, box.min.y)};
                 all.max = {std::max(all.max.x, box.max.x), std::max(all.max.y, box.max.y)};
             }
-            body.partOrder.clear();
-            body.partBoundsPosition = body.position;
-            body.partBoundsOrientation = body.orientation;
+            parts.order.clear();
+            parts.position = body.position;
+            parts.orientation = body.orientation;
         }
-        return body.partBounds;
+        return parts.bounds;
     }
 
     void Detail::PartsNear(const RigidBody& body, const AABB& box, std::vector<std::size_t>& parts) {
-        const auto& bounds = PartBounds(body);
         parts.clear();
+        if (!body.IsCompound()) {
+            if (box.IsOverlapping(body.GetAABB())) parts.push_back(0);
+            return;
+        }
+        const auto& bounds = PartBounds(body);
         if (bounds.size() <= 8) {
             for (std::size_t i = 0; i < bounds.size(); ++i)
                 if (box.IsOverlapping(bounds[i])) parts.push_back(i);
             return;
         }
-        auto& order = body.partOrder;
-        auto& reach = body.partReach;
+        auto& order = body.parts->order;
+        auto& reach = body.parts->reach;
         if (order.empty()) {
             order.resize(bounds.size());
             std::iota(order.begin(), order.end(), std::size_t{0});
@@ -588,41 +608,9 @@ namespace PhysicsEngine {
                      StoreBound(DirectedSum(position.y, reachY, true), true)}};
         } else if (IsCompound()) {
             Detail::PartBounds(*this);
-            return partsBounds;
+            return parts->around;
         }
         throw std::invalid_argument("RigidBody bounds require a supported shape.");
-    }
-
-    float RigidBody::GetMass() const {
-        return mass;
-    }
-
-    float RigidBody::GetInertia() const {
-        return inertia;
-    }
-
-    float RigidBody::GetInverseMass() const {
-        return inverseMass;
-    }
-
-    float RigidBody::GetInverseInertia() const {
-        return inverseInertia;
-    }
-
-    Vector2 RigidBody::GetPosition() const {
-        return position;
-    }
-
-    float RigidBody::GetOrientation() const {
-        return orientation;
-    }
-
-    Vector2 RigidBody::GetVelocity() const {
-        return velocity;
-    }
-
-    float RigidBody::GetAngularVelocity() const {
-        return angularVelocity;
     }
 
     Vector2 RigidBody::GetVelocityAtPoint(const Vector2& worldPoint) const {
@@ -662,30 +650,6 @@ namespace PhysicsEngine {
         // The short way round: orientations wrap.
         return CheckedFloat(previousOrientation
             + std::remainder(double(orientation) - previousOrientation, 6.283185307179586476925) * alpha);
-    }
-
-    Vector2 RigidBody::GetForce() const {
-        return force;
-    }
-
-    float RigidBody::GetTorque() const {
-        return torque;
-    }
-
-    bool RigidBody::IsStatic() const {
-        return isStatic;
-    }
-
-    std::uint64_t RigidBody::GetId() const {
-        return id;
-    }
-
-    std::uint32_t RigidBody::GetCollisionCategoryBits() const {
-        return collisionCategoryBits;
-    }
-
-    std::uint32_t RigidBody::GetCollisionMaskBits() const {
-        return collisionMaskBits;
     }
 
     bool RigidBody::CanCollideWith(const RigidBody& other) const {
