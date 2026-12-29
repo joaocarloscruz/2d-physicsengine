@@ -1,6 +1,7 @@
 #include "physics/core/collisions/continuous_collision.h"
 #include "continuous_collision_detail.h"
 #include "physics/core/shape.h"
+#include "../small_vector.h"
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
@@ -133,9 +134,11 @@ SweepHit SweepCirclePolygonImpl(Vector2 center, Vector2 displacement, float radi
     bool inside = winding != 0;
     double closestDistance = std::numeric_limits<double>::infinity();
     DVector closestPoint{};
+    Detail::SmallVector<double> lengths;
     for (std::size_t i=0; i<vertices.size(); ++i) {
         const DVector v=Double(vertices[i]),edge=Double(vertices[(i+1)%vertices.size()])-v;
         const double length=std::hypot(edge.x,edge.y);
+        lengths.push_back(length);
         if (length==0) {
             // Only a rounded outline has coincident vertices.
             const DVector delta=v-Double(center);
@@ -148,6 +151,7 @@ SweepHit SweepCirclePolygonImpl(Vector2 center, Vector2 displacement, float radi
         inside = inside && distance <= 0;
         const DVector closest=v+tangent*std::clamp(Dot(Double(center)-v,tangent),0.0,length);
         const DVector delta=closest-Double(center);
+        if (Detail::FartherThan(closestDistance,delta.x,delta.y)) continue;
         const double distanceToEdge=std::hypot(delta.x,delta.y);
         if (distanceToEdge<closestDistance) {closestDistance=distanceToEdge;closestPoint=closest;}
     }
@@ -166,7 +170,7 @@ SweepHit SweepCirclePolygonImpl(Vector2 center, Vector2 displacement, float radi
     };
     for (std::size_t i=0;i<vertices.size();++i) {
         const DVector v=Double(vertices[i]),edge=Double(vertices[(i+1)%vertices.size()])-v;
-        const double length=std::hypot(edge.x,edge.y);
+        const double length=lengths[i];
         const DVector tangent=length>0?edge*(1/length):DVector{0,0},outward=DVector{tangent.y,-tangent.x}*winding;
         if (length>0&&winding!=0&&Dot(outward,line.direction)<0
             && Dot(Double(center)-v,outward)>=radius

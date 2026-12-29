@@ -17,13 +17,18 @@ struct CosSin {
 // the solver and narrow phase ask for the same angle many times per step.
 // Every value returned is exactly what std::cos/std::sin give for that bit
 // pattern; the table only skips recomputing it.
-inline CosSin CachedCosSin(double angle) {
-    struct Entry {
-        std::uint64_t key; // angle bits + 1; zero marks an empty slot
-        double cosine, sine;
-    };
-    constexpr unsigned kBits = 12;
-    thread_local Entry table[1u << kBits] = {};
+struct TrigEntry {
+    std::uint64_t key; // angle bits + 1; zero marks an empty slot
+    double cosine, sine;
+};
+constexpr unsigned kTrigBits = 12;
+// This thread's table. Finding it is a call in a shared library, so code that
+// needs several angles asks once and passes it on.
+inline TrigEntry* TrigTable() {
+    thread_local TrigEntry table[1u << kTrigBits] = {};
+    return table;
+}
+inline CosSin CachedCosSin(double angle, TrigEntry* table = TrigTable()) {
     std::uint64_t bits;
     std::memcpy(&bits, &angle, sizeof bits);
     // All-ones bits (a NaN, the only pattern whose key would wrap to zero) and
@@ -31,7 +36,7 @@ inline CosSin CachedCosSin(double angle) {
     if (angle != angle) return {std::cos(angle), std::sin(angle)};
     // Angles usually come from floats, so the low mantissa bits are zero; a
     // multiplicative hash mixes the high bits into the index.
-    Entry& entry = table[(bits * 0x9E3779B97F4A7C15ull) >> (64 - kBits)];
+    TrigEntry& entry = table[(bits * 0x9E3779B97F4A7C15ull) >> (64 - kTrigBits)];
     if (entry.key != bits + 1) {
         entry.cosine = std::cos(angle);
         entry.sine = std::sin(angle);

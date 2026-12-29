@@ -1,5 +1,8 @@
 #include "physics/core/collisions/narrow_phase/collision_capsule.h"
 #include "physics/core/shape.h"
+#include "../../shape_cast.h"
+#include "../../small_vector.h"
+#include "../../trig_cache.h"
 
 #include <algorithm>
 #include <array>
@@ -64,18 +67,18 @@ Rounded MakeRounded(const RigidBody* body, Point origin) {
     ValidateTransform(body);
     const Point center = ToPoint(body->position) - origin;
     if (body->shape->type == ShapeType::CIRCLE) {
-        const auto* circle = dynamic_cast<const Circle*>(body->shape.get());
+        const auto* circle = Detail::As<Circle>(body->shape.get());
         if (!circle || !std::isfinite(circle->GetRadius()) || circle->GetRadius() <= 0)
             throw std::invalid_argument("Capsule collision requires a valid Circle.");
         return {center, {1, 0}, 0, circle->GetRadius()};
     }
-    const auto* capsule = dynamic_cast<const Capsule*>(body->shape.get());
+    const auto* capsule = Detail::As<Capsule>(body->shape.get());
     if (body->shape->type != ShapeType::CAPSULE || !capsule
         || !std::isfinite(capsule->GetHalfLength()) || capsule->GetHalfLength() < 0
         || !std::isfinite(capsule->GetRadius()) || capsule->GetRadius() <= 0)
         throw std::invalid_argument("Capsule collision requires a valid Capsule.");
-    const double angle = body->orientation;
-    return {center, {std::cos(angle), std::sin(angle)}, capsule->GetHalfLength(), capsule->GetRadius()};
+    const Detail::CosSin rotation = Detail::CachedCosSin(double(body->orientation));
+    return {center, {rotation.cosine, rotation.sine}, capsule->GetHalfLength(), capsule->GetRadius()};
 }
 
 // Clip a one- or two-point segment to normal.dot(p) <= offset.
@@ -150,8 +153,12 @@ CollisionManifold CollideRounded(RigidBody* bodyA, RigidBody* bodyB, std::uint32
     for (const Point axis : {Perp(a.axis), Perp(b.axis), a.axis, b.axis})
         coreGap = std::max(coreGap, std::abs(offset.dot(axis)) - a.Reach(axis) - b.Reach(axis));
 
+    // Clearly farther apart than the radii: no need for the closest points.
+    if (coreGap - radii > 1e-9 * (radii + std::abs(offset.x) + std::abs(offset.y) + a.halfLength + b.halfLength))
+        return builder.manifold;
+
     struct Candidate { Point normal; double penetration; int reference; bool negative; };
-    std::vector<Candidate> candidates;
+    Detail::SmallVector<Candidate, 5> candidates;
     const auto consider = [&](Point normal, int reference, bool negative) {
         candidates.push_back({normal, offset.dot(normal) * -1 + a.Reach(normal) + b.Reach(normal) + radii,
                               reference, negative});
@@ -162,6 +169,7 @@ CollisionManifold CollideRounded(RigidBody* bodyA, RigidBody* bodyB, std::uint32
     if (coreGap > 0) {
         double best = std::numeric_limits<double>::infinity();
         const auto test = [&](Point p, Point q) {
+            if (Detail::FartherThan(best, q.x - p.x, q.y - p.y)) return;
             const double distance = (q - p).norm();
             if (distance < best) { best = distance; closestA = p; closestB = q; }
         };
@@ -235,44 +243,53 @@ CollisionManifold CollideRounded(RigidBody* bodyA, RigidBody* bodyB, std::uint32
 }
 
 struct PolygonGeometry {
-    std::vector<Point> vertices, normals, tangents;
-    std::vector<double> lengths;
-    double minimumWidth = std::numeric_limits<double>::max();
+    Detail::SmallVector<Point> vertices, normals, tangents;
+    Detail::SmallVector<double> lengths;
+    const std::vector<Vector2>* local;
+    double cosine, sine;
+    Point Rotate(Point p) const { return {cosine * p.x - sine * p.y, sine * p.x + cosine * p.y}; }
+    // Narrowest thickness along a face normal, for the pairs that need it.
+    double MinimumWidth() const {
+        double result = std::numeric_limits<double>::max();
+        for (std::size_t i = 0; i < local->size(); ++i) {
+            double low = std::numeric_limits<double>::max(), high = -low;
+            for (const auto& v : *local) {
+                const double projection = normals[i].dot(Rotate(ToPoint(v) - ToPoint((*local)[i])));
+                low = std::min(low, projection); high = std::max(high, projection);
+            }
+            result = std::min(result, high - low);
+        }
+        return result;
+    }
 };
 PolygonGeometry MakePolygon(const RigidBody* body, Point origin) {
     ValidateTransform(body);
-    const auto* polygon = dynamic_cast<const Polygon*>(body->shape.get());
+    const auto* polygon = Detail::As<Polygon>(body->shape.get());
     if (body->shape->type != ShapeType::POLYGON || !polygon || polygon->getVertices().size() < 3)
         throw std::invalid_argument("Capsule collision requires a valid Polygon.");
     const auto& local = polygon->getVertices();
     for (const auto& v : local)
         if (!std::isfinite(v.x) || !std::isfinite(v.y))
             throw std::invalid_argument("Polygon vertices must be finite.");
-    const double c = std::cos(double(body->orientation)), s = std::sin(double(body->orientation));
-    const auto rotate = [&](Point p) -> Point { return {c * p.x - s * p.y, s * p.x + c * p.y}; };
+    const Detail::CosSin rotation = Detail::CachedCosSin(double(body->orientation));
     const Point translation = ToPoint(body->position) - origin;
     const Point firstEdge = ToPoint(local[1]) - ToPoint(local[0]);
     const Point nextEdge = ToPoint(local[2]) - ToPoint(local[1]);
     const bool ccw = firstEdge.x * nextEdge.y - firstEdge.y * nextEdge.x > 0;
     PolygonGeometry result;
+    result.local = &local;
+    result.cosine = rotation.cosine;
+    result.sine = rotation.sine;
     for (std::size_t i = 0; i < local.size(); ++i) {
-        result.vertices.push_back(translation + rotate(ToPoint(local[i])));
+        result.vertices.push_back(translation + result.Rotate(ToPoint(local[i])));
         // Form edges before adding a potentially large translation.
-        const Point edge = rotate(ToPoint(local[(i + 1) % local.size()]) - ToPoint(local[i]));
+        const Point edge = result.Rotate(ToPoint(local[(i + 1) % local.size()]) - ToPoint(local[i]));
         const double length = edge.norm();
         if (length == 0) throw std::invalid_argument("Polygon edges must be nonzero.");
         const Point tangent = edge * (1 / length);
         result.lengths.push_back(length);
         result.tangents.push_back(tangent);
         result.normals.push_back(ccw ? Point{tangent.y, -tangent.x} : Point{-tangent.y, tangent.x});
-    }
-    for (std::size_t i = 0; i < local.size(); ++i) {
-        double low = std::numeric_limits<double>::max(), high = -low;
-        for (const auto& v : local) {
-            const double projection = result.normals[i].dot(rotate(ToPoint(v) - ToPoint(local[i])));
-            low = std::min(low, projection); high = std::max(high, projection);
-        }
-        result.minimumWidth = std::min(result.minimumWidth, high - low);
     }
     return result;
 }
@@ -290,7 +307,6 @@ CollisionManifold CollideCapsulePolygon(RigidBody* capsuleBody, RigidBody* polyg
     builder.margin = margin;
     const double h = capsule.halfLength;
     const Point u = capsule.axis, w = Perp(u);
-    const double allowance = 1e-5 * std::min(polygon.minimumWidth, 2 * capsule.radius);
     const double r = capsule.radius + margin;
     const std::size_t count = polygon.vertices.size();
     const auto lowest = [&](Point n) {
@@ -306,7 +322,7 @@ CollisionManifold CollideCapsulePolygon(RigidBody* capsuleBody, RigidBody* polyg
     // Faces of the polygon minus spine: polygon faces and the spine normals.
     double coreGap = -std::numeric_limits<double>::infinity();
     struct Candidate { Point normal; double penetration; int kind; std::size_t index; bool negative; };
-    std::vector<Candidate> candidates;
+    Detail::SmallVector<Candidate, Detail::kInlineVertices + 3> candidates;
     for (std::size_t i = 0; i < count; ++i) {
         const Point m = polygon.normals[i];
         const double face = m.dot(polygon.vertices[i]); // Signed face offset from the capsule center.
@@ -325,8 +341,13 @@ CollisionManifold CollideCapsulePolygon(RigidBody* capsuleBody, RigidBody* polyg
     Point closestSpine{}, closestPolygon{};
     std::uint32_t closestFeature = 0;
     if (coreGap > 0) {
+        // Clearly farther than the radius: no need for the closest points.
+        double size = r + h;
+        for (const Point& p : polygon.vertices) size = std::max(size, std::abs(p.x) + std::abs(p.y));
+        if (coreGap - r > 1e-9 * size) return builder.manifold;
         double best = std::numeric_limits<double>::infinity();
         const auto test = [&](Point p, Point q, std::uint32_t feature) {
+            if (Detail::FartherThan(best, q.x - p.x, q.y - p.y)) return;
             const double distance = (q - p).norm();
             if (distance < best) { best = distance; closestSpine = p; closestPolygon = q; closestFeature = feature; }
         };
@@ -348,6 +369,7 @@ CollisionManifold CollideCapsulePolygon(RigidBody* capsuleBody, RigidBody* polyg
     double minimum = std::numeric_limits<double>::infinity();
     for (const auto& candidate : candidates) minimum = std::min(minimum, candidate.penetration);
     if (minimum <= 0) return builder.manifold;
+    const double allowance = 1e-5 * std::min(polygon.MinimumWidth(), 2 * capsule.radius);
     const Candidate* chosen = nullptr;
     for (const auto& candidate : candidates)
         if (candidate.penetration <= minimum + allowance) { chosen = &candidate; break; }

@@ -37,12 +37,13 @@ Vector2 CheckedVector(D2 v) {
     return {CheckedFloat(v.x), CheckedFloat(v.y)};
 }
 void Validate(const RigidBody &body) {
-    const double values[] = {body.position.x,  body.position.y,    body.orientation,
-                             body.velocity.x,  body.velocity.y,    body.angularVelocity,
-                             body.inverseMass, body.inverseInertia};
-    for (double value : values)
-        if (!std::isfinite(value))
-            throw std::invalid_argument("Joint requires finite body state.");
+    // False for NaN and infinities. Joints validate in every solver iteration,
+    // so the eight tests share one branch.
+    const auto finite = [](float value) { return std::abs(value) <= std::numeric_limits<float>::max(); };
+    if (!(finite(body.position.x) & finite(body.position.y) & finite(body.orientation) &
+          finite(body.velocity.x) & finite(body.velocity.y) & finite(body.angularVelocity) &
+          finite(body.inverseMass) & finite(body.inverseInertia)))
+        throw std::invalid_argument("Joint requires finite body state.");
     if (body.IsStatic() ? body.inverseMass != 0 || body.inverseInertia != 0
                         : body.inverseMass <= 0 || body.inverseInertia < 0 ||
                               (body.inverseInertia == 0 && !body.HasFixedRotation()))
@@ -53,8 +54,8 @@ void ValidateCorrection(float tolerance, float maximum) {
     if (!std::isfinite(tolerance) || tolerance < 0 || !std::isfinite(maximum) || maximum < 0)
         throw std::invalid_argument("Joint correction bounds must be finite and non-negative.");
 }
-D2 Rotate(Vector2 v, double angle) {
-    const Detail::CosSin rotation = Detail::CachedCosSin(angle);
+D2 Rotate(Vector2 v, double angle, Detail::TrigEntry *table = Detail::TrigTable()) {
+    const Detail::CosSin rotation = Detail::CachedCosSin(angle, table);
     const double c = rotation.cosine, s = rotation.sine;
     return {c * v.x - s * v.y, s * v.x + c * v.y};
 }
@@ -63,8 +64,9 @@ struct Geometry {
     Geometry(const RigidBody &a, const RigidBody &b, Vector2 la, Vector2 lb) {
         Validate(a);
         Validate(b);
-        ra = Rotate(la, a.orientation);
-        rb = Rotate(lb, b.orientation);
+        Detail::TrigEntry *const table = Detail::TrigTable();
+        ra = Rotate(la, a.orientation, table);
+        rb = Rotate(lb, b.orientation, table);
         delta = (Double(b.position) - Double(a.position)) + (rb - ra);
     }
 };
@@ -120,8 +122,8 @@ Proposal Propose(const RigidBody &b, D2 r, D2 impulse, double angularImpulse, bo
 }
 void Apply(RigidBody &a, RigidBody &b, D2 ra, D2 rb, D2 impulse, bool position,
            double angularImpulse = 0, const AngularChange *change = nullptr) {
-    Validate(a);
-    Validate(b);
+    // Every caller has just built the pair's Geometry, which validates both
+    // bodies; since then they changed only through the checked updates below.
     Checked(impulse.x);
     Checked(impulse.y);
     Checked(angularImpulse);

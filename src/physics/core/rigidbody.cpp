@@ -3,12 +3,15 @@
 #include "physics/core/compound_shape.h"
 #include "collisions/part_collision.h"
 #include "collisions/time_of_impact.h"
+#include "shape_cast.h"
 #include "trig_cache.h"
 #include "physics/math/vector2.h"
 #include <stdexcept>
 #include <algorithm>
 #include <numeric>
 #include <cmath>
+#include <cstring>
+#include <cstdint>
 #include <limits> // Required for std::numeric_limits
 
 namespace PhysicsEngine {
@@ -25,6 +28,17 @@ namespace PhysicsEngine {
         }
         Vector2 CheckedVector(double x, double y) { return {CheckedFloat(x), CheckedFloat(y)}; }
         struct BoundsInterval { double lower, upper; };
+        // The next double above or below a finite value (std::nextafter
+        // toward an infinity, without the call).
+        double NextUp(double value) {
+            if (value == 0) return std::numeric_limits<double>::denorm_min();
+            std::int64_t bits;
+            std::memcpy(&bits, &value, sizeof bits);
+            bits += value > 0 ? 1 : -1;
+            std::memcpy(&value, &bits, sizeof bits);
+            return value;
+        }
+        double NextDown(double value) { return -NextUp(-value); }
         double DirectedSum(double a, double b, bool upper) {
             const double sum = a + b;
             // TwoSum retains an offset even when it is smaller than a double
@@ -33,23 +47,34 @@ namespace PhysicsEngine {
             const double recoveredB = sum - a;
             const double error = (a - (sum - recoveredB)) + (b - recoveredB);
             if ((upper && error > 0) || (!upper && error < 0))
-                return std::nextafter(sum, upper ? std::numeric_limits<double>::infinity()
-                                                : -std::numeric_limits<double>::infinity());
+                return upper ? NextUp(sum) : NextDown(sum);
             return sum;
         }
         BoundsInterval AddBounds(BoundsInterval a, BoundsInterval b) {
             return {DirectedSum(a.lower, b.lower, false), DirectedSum(a.upper, b.upper, true)};
         }
-        BoundsInterval ProductBounds(double a, double b) {
+        // Of a cosine or sine and a coordinate.
+        BoundsInterval ProductBounds(double a, float b) {
             const double product = a * b;
             if (a != 0 && b != 0 && std::abs(product) < std::numeric_limits<double>::min())
-                return {std::nextafter(product, -std::numeric_limits<double>::infinity()),
-                        std::nextafter(product, std::numeric_limits<double>::infinity())};
-            const double error = std::fma(a, b, -product);
-            return {error < 0 ? std::nextafter(product, -std::numeric_limits<double>::infinity())
-                             : product,
-                    error > 0 ? std::nextafter(product, std::numeric_limits<double>::infinity())
-                             : product};
+                return {NextDown(product), NextUp(product)};
+            // The rounding error of the product, exactly, without a call to
+            // std::fma: b has 24 significant bits, so its products with the
+            // upper 24 and the lower 29 bits of a are both exact, and so are
+            // the two sums (Dekker). Tiny products, whose error could fall
+            // below the smallest double, are left to std::fma.
+            double error;
+            if (std::abs(product) > 1e-200) {
+                std::uint64_t bits;
+                std::memcpy(&bits, &a, sizeof bits);
+                bits &= ~std::uint64_t{0x1fffffff};
+                double high;
+                std::memcpy(&high, &bits, sizeof high);
+                error = (high * b - product) + (a - high) * b;
+            } else {
+                error = std::fma(a, double(b), -product);
+            }
+            return {error < 0 ? NextDown(product) : product, error > 0 ? NextUp(product) : product};
         }
         float StoreBound(double value, bool upper) {
             float result = CheckedFloat(value);
@@ -559,7 +584,7 @@ namespace PhysicsEngine {
         ValidateFinite(position);
         if (!shape) throw std::invalid_argument("RigidBody bounds require a shape.");
         if (shape->type == ShapeType::CIRCLE) {
-            const auto* circle = dynamic_cast<const Circle*>(shape.get());
+            const auto* circle = Detail::As<Circle>(shape.get());
             const double radius = circle ? circle->GetRadius() : 0;
             if (!std::isfinite(radius) || radius <= 0)
                 throw std::invalid_argument("RigidBody bounds require a valid circle.");
@@ -568,7 +593,7 @@ namespace PhysicsEngine {
                     {StoreBound(DirectedSum(position.x, radius, true), true),
                      StoreBound(DirectedSum(position.y, radius, true), true)}};
         } else if (shape->type == ShapeType::POLYGON) {
-            const auto* polygon = dynamic_cast<const Polygon*>(shape.get());
+            const auto* polygon = Detail::As<Polygon>(shape.get());
             if (!polygon || polygon->getVertices().size() < 3)
                 throw std::invalid_argument("RigidBody bounds require a valid polygon.");
             ValidateFinite(orientation);
@@ -576,21 +601,38 @@ namespace PhysicsEngine {
             const double cosine = rotation.cosine, sine = rotation.sine;
             double minX = std::numeric_limits<double>::infinity(), minY = minX;
             double maxX = -minX, maxY = -minY;
+            // The outward-rounded sums below cost far more than the plain ones
+            // here, which are within a few units in the last place of them. So
+            // only the outermost corners, and any level with them, are done.
+            double lowX = minX, highX = maxX, lowY = minY, highY = maxY, size = 0;
             for (const auto& vertex : polygon->getVertices()) {
                 ValidateFinite(vertex);
-                const auto x = AddBounds({position.x, position.x},
-                    AddBounds(ProductBounds(cosine, vertex.x), ProductBounds(-sine, vertex.y)));
-                const auto y = AddBounds({position.y, position.y},
-                    AddBounds(ProductBounds(sine, vertex.x), ProductBounds(cosine, vertex.y)));
-                minX = std::min(minX, x.lower); minY = std::min(minY, y.lower);
-                maxX = std::max(maxX, x.upper); maxY = std::max(maxY, y.upper);
+                const double x = cosine * vertex.x - sine * vertex.y, y = sine * vertex.x + cosine * vertex.y;
+                lowX = std::min(lowX, x); highX = std::max(highX, x);
+                lowY = std::min(lowY, y); highY = std::max(highY, y);
+                size = std::max(size, double(std::abs(vertex.x)) + std::abs(vertex.y));
+            }
+            const double level = 1e-14 * size;
+            for (const auto& vertex : polygon->getVertices()) {
+                const double plainX = cosine * vertex.x - sine * vertex.y, plainY = sine * vertex.x + cosine * vertex.y;
+                if (plainX <= lowX + level || plainX >= highX - level) {
+                    const auto x = AddBounds({position.x, position.x},
+                        AddBounds(ProductBounds(cosine, vertex.x), ProductBounds(-sine, vertex.y)));
+                    minX = std::min(minX, x.lower); maxX = std::max(maxX, x.upper);
+                }
+                if (plainY <= lowY + level || plainY >= highY - level) {
+                    const auto y = AddBounds({position.y, position.y},
+                        AddBounds(ProductBounds(sine, vertex.x), ProductBounds(cosine, vertex.y)));
+                    minY = std::min(minY, y.lower); maxY = std::max(maxY, y.upper);
+                }
             }
             return {{StoreBound(minX, false), StoreBound(minY, false)},
                     {StoreBound(maxX, true), StoreBound(maxY, true)}};
         } else if (shape->type == ShapeType::CAPSULE) {
-            const auto* capsule = dynamic_cast<const Capsule*>(shape.get());
+            const auto* capsule = Detail::As<Capsule>(shape.get());
             if (!capsule) throw std::invalid_argument("RigidBody bounds require a valid capsule.");
-            const double halfLength = capsule->GetHalfLength(), radius = capsule->GetRadius();
+            const float halfLength = capsule->GetHalfLength();
+            const double radius = capsule->GetRadius();
             if (!std::isfinite(halfLength) || halfLength < 0 || !std::isfinite(radius) || radius <= 0)
                 throw std::invalid_argument("RigidBody bounds require a valid capsule.");
             ValidateFinite(orientation);

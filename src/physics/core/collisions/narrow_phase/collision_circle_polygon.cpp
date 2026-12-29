@@ -1,5 +1,7 @@
 #include "physics/core/collisions/narrow_phase/collision_circle_polygon.h"
 #include "physics/core/shape.h"
+#include "../../shape_cast.h"
+#include "../../small_vector.h"
 #include "../../trig_cache.h"
 #include <algorithm>
 #include <cmath>
@@ -30,8 +32,8 @@ CollisionManifold CollisionCirclePolygon(RigidBody* a, RigidBody* b, float margi
     Validate(a); Validate(b);
     RigidBody* circleBody = a->shape->type==ShapeType::CIRCLE ? a : b;
     RigidBody* polygonBody = circleBody==a ? b : a;
-    const auto* circle = dynamic_cast<const Circle*>(circleBody->shape.get());
-    const auto* polygon = dynamic_cast<const Polygon*>(polygonBody->shape.get());
+    const auto* circle = Detail::As<Circle>(circleBody->shape.get());
+    const auto* polygon = Detail::As<Polygon>(polygonBody->shape.get());
     if (!circle || !polygon || a==b || !std::isfinite(circle->GetRadius()) || circle->GetRadius()<=0)
         throw std::invalid_argument("Circle-polygon collision requires one Circle and one Polygon.");
 
@@ -96,6 +98,7 @@ CollisionManifold CollisionCirclePolygon(RigidBody* a, RigidBody* b, float margi
     }
     D2 closest=relative.front(); double closestDistance=closest.norm();
     for (const auto& vertex : relative) {
+        if (Detail::FartherThan(closestDistance,vertex.x,vertex.y)) continue;
         const double distance=vertex.norm();
         if (distance<closestDistance) { closest=vertex; closestDistance=distance; }
     }

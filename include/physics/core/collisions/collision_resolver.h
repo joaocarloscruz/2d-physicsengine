@@ -78,6 +78,10 @@ namespace PhysicsEngine {
             double positions[2][2]{};
         } pointPositions;
 
+        // Solver scratch: WarmStart and SolvePosition validate both bodies the
+        // first time; from then on they change only through checked updates.
+        bool velocityValidated = false, positionValidated = false;
+
         // Solver scratch of the substepped solve, which keeps the levers,
         // anchors, masses and impulses' validity fixed through one step.
         struct SubstepCache {

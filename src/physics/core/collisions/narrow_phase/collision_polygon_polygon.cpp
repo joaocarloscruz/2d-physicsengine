@@ -1,4 +1,6 @@
 #include "physics/core/collisions/narrow_phase/collision_polygon_polygon.h"
+#include "../../shape_cast.h"
+#include "../../small_vector.h"
 #include "../../trig_cache.h"
 
 #include <algorithm>
@@ -9,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace PhysicsEngine {
@@ -28,45 +31,30 @@ float CheckedFloat(double value) {
 }
 Vector2 CheckedVector(Point p) { return {CheckedFloat(p.x), CheckedFloat(p.y)}; }
 
-// Inline storage for the usual small outlines; larger polygons spill to the
-// heap. Narrow phase runs per candidate pair per step, so small polygons must
-// not allocate.
-constexpr std::size_t kInlineVertices = 8;
-template <class T, std::size_t N = kInlineVertices>
-class SmallVector {
-public:
-    void push_back(const T& value) {
-        if (count < N) {
-            local[count] = value;
-        } else {
-            if (count == N) heap.assign(local, local + N);
-            heap.push_back(value);
-        }
-        ++count;
-    }
-    std::size_t size() const { return count; }
-    const T& operator[](std::size_t i) const { return count <= N ? local[i] : heap[i]; }
-
-private:
-    T local[N];
-    std::vector<T> heap;
-    std::size_t count = 0;
-};
+using Detail::SmallVector;
+using Detail::kInlineVertices;
 
 // Keep translation, original local origin and local offsets separate. In
 // particular, subtracting two huge world vertices must not erase a small edge.
-struct Geometry {
-    Point position, localOrigin;
+struct Outline {
+    Point localOrigin;
     SmallVector<Point> offsets, normals, tangents;
     SmallVector<double> edgeLengths;
-    const std::vector<Vector2>* vertices = nullptr;
-    double minimumWidth = 0; // valid when hasMinimumWidth
-    bool hasMinimumWidth = false;
+    // Filled in by WidthOf, for the pairs that need it.
+    mutable double minimumWidth = 0;
+    mutable bool hasMinimumWidth = false;
+};
+// A rotated outline at its body's position. The outline is not copied: it
+// lives in the cache of GetGeometry or in the caller's storage.
+struct Geometry {
+    const Outline* outline;
+    const std::vector<Vector2>* vertices;
+    Point position;
+    const Outline* operator->() const { return outline; }
 };
 // Narrowest face-normal thickness of the local outline. Only pairs that pass
 // both separating-axis tests need it, so it is computed after those exits.
-double MinimumWidth(const Geometry& geometry) {
-    const auto& vertices = *geometry.vertices;
+double MinimumWidth(const std::vector<Vector2>& vertices) {
     double result = std::numeric_limits<double>::max();
     for (std::size_t i = 0; i < vertices.size(); ++i) {
         const Point localEdge = ToPoint(vertices[(i + 1) % vertices.size()]) - ToPoint(vertices[i]);
@@ -82,12 +70,18 @@ double MinimumWidth(const Geometry& geometry) {
     return result;
 }
 double WidthOf(const Geometry& geometry) {
-    return geometry.hasMinimumWidth ? geometry.minimumWidth : MinimumWidth(geometry);
+    if (!geometry->hasMinimumWidth) {
+        geometry->minimumWidth = MinimumWidth(*geometry.vertices);
+        geometry->hasMinimumWidth = true;
+    }
+    return geometry->minimumWidth;
 }
-Geometry GetGeometry(const RigidBody* body) {
+// storage takes the outline when the cache cannot: a large polygon, or one
+// whose place in the cache is that of inUse, which must stay valid.
+Geometry GetGeometry(const RigidBody* body, Outline& storage, const Outline* inUse = nullptr) {
     if (!body || !body->shape)
         throw std::invalid_argument("Polygon collision requires two polygon bodies.");
-    const auto* polygon = dynamic_cast<const Polygon*>(body->shape.get());
+    const auto* polygon = Detail::As<Polygon>(body->shape.get());
     if (!polygon || !std::isfinite(body->position.x) || !std::isfinite(body->position.y)
         || !std::isfinite(body->orientation))
         throw std::invalid_argument("Polygon collision requires polygons and finite transforms.");
@@ -105,7 +99,7 @@ Geometry GetGeometry(const RigidBody* body) {
         std::uint32_t orientationBits = 0;
         std::size_t count = 0;
         Vector2 vertices[kInlineVertices];
-        Geometry geometry;
+        Outline outline;
     };
     constexpr unsigned kSlotBits = 10;
     thread_local std::unique_ptr<Slot[]> slots;
@@ -119,11 +113,9 @@ Geometry GetGeometry(const RigidBody* body) {
         slot = &slots[(key * 0x9E3779B97F4A7C15ull) >> (64 - kSlotBits)];
         if (slot->polygon == polygon && slot->orientationBits == orientationBits && slot->count == vertices.size()
             && std::memcmp(slot->vertices, vertices.data(), vertices.size() * sizeof(Vector2)) == 0) {
-            Geometry result = slot->geometry;
-            result.vertices = &vertices;
-            result.position = ToPoint(body->position);
-            return result;
+            return {&slot->outline, &vertices, ToPoint(body->position)};
         }
+        if (&slot->outline == inUse) slot = nullptr;
     }
     Polygon::ValidateOutline(vertices);
     const Detail::CosSin rotation = Detail::CachedCosSin(static_cast<double>(body->orientation));
@@ -131,8 +123,7 @@ Geometry GetGeometry(const RigidBody* body) {
     const auto rotate = [&](Point p) -> Point {
         return {cosine * p.x - sine * p.y, sine * p.x + cosine * p.y};
     };
-    Geometry result;
-    result.vertices = &vertices;
+    Outline result;
     const Point origin = ToPoint(vertices.front());
     result.localOrigin = rotate(origin);
     const Point firstEdge = ToPoint(vertices[1]) - origin;
@@ -148,40 +139,50 @@ Geometry GetGeometry(const RigidBody* body) {
         result.normals.push_back(ccw ? Point{tangent.y, -tangent.x} : Point{-tangent.y, tangent.x});
     }
     if (slot) {
-        result.minimumWidth = MinimumWidth(result);
-        result.hasMinimumWidth = true;
         slot->polygon = polygon;
         slot->orientationBits = orientationBits;
         slot->count = vertices.size();
         std::memcpy(slot->vertices, vertices.data(), vertices.size() * sizeof(Vector2));
-        slot->geometry = result;
+        slot->outline = std::move(result);
+        return {&slot->outline, &vertices, ToPoint(body->position)};
     }
-    result.position = ToPoint(body->position);
-    return result;
+    storage = std::move(result);
+    return {&storage, &vertices, ToPoint(body->position)};
+}
+Point OriginDifference(const Geometry& a, const Geometry& b) {
+    return (a.position - b.position) + (a->localOrigin - b->localOrigin);
 }
 Point Difference(const Geometry& a, std::size_t i, const Geometry& b, std::size_t j) {
-    return (a.position - b.position) + (a.localOrigin - b.localOrigin)
-        + (a.offsets[i] - b.offsets[j]);
+    return OriginDifference(a, b) + (a->offsets[i] - b->offsets[j]);
 }
 struct FaceSeparation {
     double separation = -std::numeric_limits<double>::max();
     std::size_t faceIndex = 0;
 };
-FaceSeparation FindMaximumSeparation(const Geometry& reference, const Geometry& incident) {
+// The face the incident polygon is farthest beyond, or the first one it is
+// margin or more beyond: such a pair is apart, whatever the others say.
+FaceSeparation FindMaximumSeparation(const Geometry& reference, const Geometry& incident, double margin) {
     FaceSeparation best;
-    for (std::size_t face = 0; face < reference.offsets.size(); ++face) {
+    const Point origin = OriginDifference(incident, reference);
+    const std::size_t faces = reference->offsets.size(), count = incident->offsets.size();
+    const Point* const from = reference->offsets.data();
+    const Point* const normals = reference->normals.data();
+    const Point* const offsets = incident->offsets.data();
+    for (std::size_t face = 0; face < faces; ++face) {
         double minimum = std::numeric_limits<double>::max();
-        for (std::size_t i = 0; i < incident.offsets.size(); ++i)
-            minimum = std::min(minimum, reference.normals[face].dot(Difference(incident, i, reference, face)));
+        // A face already no better than the best one cannot become it.
+        for (std::size_t i = 0; i < count && minimum > best.separation; ++i)
+            minimum = std::min(minimum, normals[face].dot(origin + (offsets[i] - from[face])));
         if (minimum > best.separation) best = {minimum, face};
+        if (best.separation >= margin) break;
     }
     return best;
 }
 std::size_t FindIncidentFace(const Geometry& incident, Point normal) {
     double minimum = std::numeric_limits<double>::max();
     std::size_t result = 0;
-    for (std::size_t i = 0; i < incident.normals.size(); ++i) {
-        const double alignment = incident.normals[i].dot(normal);
+    for (std::size_t i = 0; i < incident->normals.size(); ++i) {
+        const double alignment = incident->normals[i].dot(normal);
         if (alignment < minimum) { minimum = alignment; result = i; }
     }
     return result;
@@ -218,22 +219,23 @@ struct Closest {
 Closest FindClosest(const Geometry& a, const Geometry& b) {
     Closest best;
     const auto vertex = [&](const Geometry& g, std::size_t i) {
-        return (g.position - a.position) + g.localOrigin + g.offsets[i];
+        return (g.position - a.position) + g->localOrigin + g->offsets[i];
     };
     const auto test = [&](const Geometry& edges, const Geometry& points, bool edgesOnA) {
-        for (std::size_t e = 0; e < edges.offsets.size(); ++e) {
+        for (std::size_t e = 0; e < edges->offsets.size(); ++e) {
             const Point from = vertex(edges, e);
-            for (std::size_t v = 0; v < points.offsets.size(); ++v) {
+            for (std::size_t v = 0; v < points->offsets.size(); ++v) {
                 const Point q = vertex(points, v);
-                const double raw = edges.tangents[e].dot(q - from);
-                const double along = std::clamp(raw, 0.0, edges.edgeLengths[e]);
-                const Point onEdge = from + edges.tangents[e] * along;
+                const double raw = edges->tangents[e].dot(q - from);
+                const double along = std::clamp(raw, 0.0, edges->edgeLengths[e]);
+                const Point onEdge = from + edges->tangents[e] * along;
                 const Point gap = q - onEdge;
+                if (Detail::FartherThan(best.distance, gap.x, gap.y)) continue;
                 const double distance = std::hypot(gap.x, gap.y);
-                const bool atVertex = along == 0 || along == edges.edgeLengths[e];
+                const bool atVertex = along == 0 || along == edges->edgeLengths[e];
                 // On ties prefer a face feature, which keeps two-point manifolds.
                 if (distance < best.distance || (distance == best.distance && !atVertex)) {
-                    const std::size_t edgeVertex = along * 2 < edges.edgeLengths[e] ? e : (e + 1) % edges.offsets.size();
+                    const std::size_t edgeVertex = along * 2 < edges->edgeLengths[e] ? e : (e + 1) % edges->offsets.size();
                     best.distance = distance;
                     best.onA = edgesOnA ? onEdge : q;
                     best.onB = edgesOnA ? q : onEdge;
@@ -266,10 +268,11 @@ CollisionManifold VertexManifold(RigidBody* a, RigidBody* b, const Geometry& geo
 CollisionManifold ComputeCanonicalManifold(RigidBody* a, RigidBody* b, double margin) {
     CollisionManifold manifold;
     manifold.A = a; manifold.B = b;
-    const Geometry geometryA = GetGeometry(a), geometryB = GetGeometry(b);
-    const FaceSeparation separationA = FindMaximumSeparation(geometryA, geometryB);
+    Outline storageA, storageB;
+    const Geometry geometryA = GetGeometry(a, storageA), geometryB = GetGeometry(b, storageB, geometryA.outline);
+    const FaceSeparation separationA = FindMaximumSeparation(geometryA, geometryB, margin);
     if (separationA.separation >= margin) return manifold;
-    const FaceSeparation separationB = FindMaximumSeparation(geometryB, geometryA);
+    const FaceSeparation separationB = FindMaximumSeparation(geometryB, geometryA, margin);
     if (separationB.separation >= margin) return manifold;
     // Dimensionless hysteresis/contact allowance, bounded by the narrower
     // polygon's minimum face-normal thickness; exact SAT still rejects touching.
@@ -278,14 +281,14 @@ CollisionManifold ComputeCanonicalManifold(RigidBody* a, RigidBody* b, double ma
     const Geometry& reference = referenceIsB ? geometryB : geometryA;
     const Geometry& incident = referenceIsB ? geometryA : geometryB;
     const std::size_t face = referenceIsB ? separationB.faceIndex : separationA.faceIndex;
-    const Point normal = reference.normals[face], side = reference.tangents[face];
+    const Point normal = reference->normals[face], side = reference->tangents[face];
     const std::size_t incidentFace = FindIncidentFace(incident, normal);
     // Clip in the reference face's frame, without large world-plane offsets.
     const std::array<Point, 2> edge{{Difference(incident, incidentFace, reference, face),
-        Difference(incident, (incidentFace + 1) % incident.offsets.size(), reference, face)}};
+        Difference(incident, (incidentFace + 1) % incident->offsets.size(), reference, face)}};
     std::array<Point, 2> first{}, second{};
     const auto firstCount = ClipToPlane(edge, 2, side * -1, 0, first);
-    const double length = reference.edgeLengths[face];
+    const double length = reference->edgeLengths[face];
     const auto count = ClipToPlane(first, firstCount, side, length, second);
     // Separated speculative pairs: face separation is only a lower bound on
     // the distance, and a closest vertex beyond the reference face is clipped
@@ -319,8 +322,8 @@ CollisionManifold ComputeCanonicalManifold(RigidBody* a, RigidBody* b, double ma
             // Points are sorted along the reference face; B's facing side runs
             // the other way along A's.
             const auto ordinal = static_cast<std::uint8_t>(referenceIsB ? count - 1 - i : i);
-            manifold.contacts[index] = {CheckedVector(reference.position + reference.localOrigin
-                + reference.offsets[face] + second[i]),
+            manifold.contacts[index] = {CheckedVector(reference.position + reference->localOrigin
+                + reference->offsets[face] + second[i]),
                 CheckedFloat(margin > 0 ? -separation : std::max(-separation, 0.0)),
                 MakeFeatureId(faceA, faceB, ordinal)};
         }

@@ -244,7 +244,9 @@ from `getSimulationConfig()` and pass it back with `setSimulationConfig()`.
 The step is single-threaded. On an AMD Ryzen 7 5700X, a settled pile of boxes
 and circles in a walled bin takes about 1.1 ms per 60 Hz step with 250 bodies,
 2 ms with 500, 4.4 ms with 1000 and 10.5 ms with 2000 (`rigid_step_benchmark`
-reproduces these). `solverSubsteps = 1` skips the substepped contact solve and
+reproduces these; they were taken with 1.4.0, and 1.4.1 needs 13 to 22% less time
+in the same scenes). `scene_benchmark` times other kinds of scene: a pyramid, a
+game level, chains, fast CCD bodies, bodies in the air and sleeping ones. `solverSubsteps = 1` skips the substepped contact solve and
 is about 10% cheaper at 2000 bodies, at the cost of the tall-tower stability
 described below. With sleeping enabled,
 settled islands skip integration and the solver, though contact detection

@@ -158,6 +158,7 @@ The benchmarks need tests enabled. Programs marked "CTest" run in the smoke chec
 | `maxwell_grid_demo`, `maxwell_ohmic_demo` | Field energy against the fixed-step modified invariant, with magnetic divergence. Ohmic decay and Joule heating. CTest. |
 | `electrostatic_grid_demo`, `elastic_wave_demo` | Potential and field convergence with Gauss residuals. A plane-strain P wave's energy and strain compatibility. CTest. |
 | `rigid_step_benchmark [--quick]` | Step time for 100 to 2000 boxes and circles settled in a walled bin. [Reference timings](docs/getting-started.md#performance). CTest with `--quick`. |
+| `scene_benchmark [repeats] [scene]` | Step time of seven kinds of game scene, with a hash of all motion: builds whose hashes agree simulate the same thing bit for bit. |
 | `collision_quality_benchmark` | Resting overlap, stack and pyramid drift, and impact penetration at 60 Hz, each with a pass threshold. CTest. |
 | `physics_scenarios [--verbose]` | Headless rigid-body scenarios, each with a stated expectation and threshold. Exits nonzero if a gated row fails. CTest. |
 | `rigid_contact_benchmark --quick` | Resting contacts, stacks, friction and impacts against physical oracles. Its output shows the remaining motion: stacks move at most 7 mm for six boxes in the quick matrix (3 cm for twelve boxes in the full matrix) and keep a small residual speed without warm starting. See [rigid-contact benchmark](docs/rigid-contact-benchmark.md). |

@@ -130,11 +130,12 @@ private:
     struct Island {
         std::vector<RigidBody*> bodies;
         std::vector<ContactConstraint*> contacts;
-        std::vector<JointPtr> joints;
+        std::vector<IJoint*> joints; // the world owns them
     };
     // connects, when given, selects the constraints that link and join islands.
-    std::vector<Island> buildIslands(std::vector<ContactConstraint>& constraints, bool previousContacts = false,
-        const std::vector<char>* connects = nullptr);
+    // They replace those in islands, whose buffers are reused.
+    void buildIslands(std::vector<Island>& islands, std::vector<ContactConstraint>& constraints,
+        bool previousContacts = false, const std::vector<char>* connects = nullptr);
     using ContactKeySet = std::unordered_set<ContactKey, ContactKeyHash>;
     // Speculative-contact step after loads are applied. Publishes the
     // touching (event) contacts, stamps the cache entries to keep and fills
@@ -155,9 +156,19 @@ private:
     void breakJoints();
     // Position of body in `bodies` (O(1) through the index each step
     // records), or bodies.size() when the body is not in this world.
-    std::size_t findBodyIndex(const RigidBody* body) const;
+    std::size_t findBodyIndex(const RigidBody* body) const {
+        if (!body) return bodies.size();
+        const std::size_t hint = body->worldIndex;
+        return hint < bodies.size() && bodies[hint].get() == body ? hint : searchBodyIndex(body);
+    }
+    std::size_t searchBodyIndex(const RigidBody* body) const;
     // As findBodyIndex, but a body outside this world throws std::out_of_range.
-    std::size_t bodyIndex(const RigidBody* body) const;
+    std::size_t bodyIndex(const RigidBody* body) const {
+        const std::size_t index = findBodyIndex(body);
+        if (index == bodies.size()) throwUnknownBody();
+        return index;
+    }
+    [[noreturn]] static void throwUnknownBody();
     // Records a touching contact for this step and queues its Begin/Persist
     // event. Returns false, doing nothing, if the key was already recorded.
     bool publishContact(const ContactKey& key, const CollisionManifold& manifold,

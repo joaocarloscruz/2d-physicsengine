@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.1
+
+Only faster: no API changes, and simulations give the same results as in 1.4.0, bit for
+bit.
+
+- A step takes 16 to 40% less time, depending on the scene (`scene_benchmark`, 1.4.0
+  against 1.4.1 on one core of a 2.6 GHz Xeon):
+
+  | Scene | 1.4.0 | 1.4.1 | |
+  | --- | --- | --- | --- |
+  | 2000 circles in the air | 1.15 ms | 0.70 ms | 1.66x |
+  | 200 CCD bullets among 200 posts | 1.71 ms | 1.22 ms | 1.40x |
+  | Mixed pile of 1000 boxes, circles and capsules | 7.79 ms | 6.05 ms | 1.29x |
+  | Game level, 300 crates, 20 characters | 1.68 ms | 1.33 ms | 1.27x |
+  | Pyramid of 465 boxes | 4.66 ms | 3.76 ms | 1.24x |
+  | 1000 sleeping boxes | 1.13 ms | 0.91 ms | 1.24x |
+  | 40 chains of 12 links | 1.25 ms | 1.05 ms | 1.19x |
+
+- `scene_benchmark` is new. It times those scenes and prints a hash of all motion in
+  each, which shows whether two builds simulate exactly the same thing.
+
 ## 1.4.0
 
 Existing code compiles unchanged and simulations give the same results as in 1.3.0.

@@ -13,8 +13,11 @@ namespace {
 // Out-of-line throws keep the hot checked arithmetic small.
 #if defined(__GNUC__) || defined(__clang__)
 #define PHYSICS_COLD_NOINLINE __attribute__((noinline, cold))
+// For the few small functions every solver iteration goes through.
+#define PHYSICS_HOT_INLINE __attribute__((always_inline)) inline
 #else
 #define PHYSICS_COLD_NOINLINE
+#define PHYSICS_HOT_INLINE inline
 #endif
 [[noreturn]] PHYSICS_COLD_NOINLINE void ThrowOverflow(const char* message) { throw std::overflow_error(message); }
 [[noreturn]] PHYSICS_COLD_NOINLINE void ThrowInvalid(const char* message) { throw std::invalid_argument(message); }
@@ -56,22 +59,21 @@ void ValidateImpulse(const ContactImpulse &j) {
     ValidateFinite(j.normal);
     ValidateFinite(j.tangent);
 }
+bool Finite(float value) { return std::abs(value) <= std::numeric_limits<float>::max(); }
+// Runs in every iteration of the rigid solve, so tests share branches.
 void ValidateBody(const RigidBody &body) {
-    ValidateFinite(body.position);
-    ValidateFinite(body.orientation);
-    ValidateFinite(body.velocity);
-    ValidateFinite(body.angularVelocity);
-    ValidateFinite(body.inverseMass);
-    ValidateFinite(body.inverseInertia);
+    if (!(Finite(body.position.x) & Finite(body.position.y) & Finite(body.orientation) &
+          Finite(body.velocity.x) & Finite(body.velocity.y) & Finite(body.angularVelocity) &
+          Finite(body.inverseMass) & Finite(body.inverseInertia)))
+        ThrowInvalid("Contact input must be finite");
     if (body.IsStatic() ? (body.inverseMass != 0 || body.inverseInertia != 0)
                         : (body.inverseMass <= 0 || body.inverseInertia < 0 ||
                               (body.inverseInertia == 0 && !body.HasFixedRotation())))
         ThrowInvalid("Contact inverse mass/inertia are invalid for the body type");
     const auto &m = body.material;
-    ValidateFinite(m.restitution);
-    ValidateFinite(m.staticFriction);
-    ValidateFinite(m.dynamicFriction);
-    if (m.restitution < 0 || m.restitution > 1 || m.staticFriction < 0 || m.dynamicFriction < 0)
+    if (!(Finite(m.restitution) & Finite(m.staticFriction) & Finite(m.dynamicFriction)))
+        ThrowInvalid("Contact input must be finite");
+    if ((m.restitution < 0) | (m.restitution > 1) | (m.staticFriction < 0) | (m.dynamicFriction < 0))
         ThrowInvalid("Contact restitution/friction are invalid");
 }
 Vector2 ContactTangent(Vector2 normal) {
@@ -106,13 +108,26 @@ DVector Rotate(DVector v, double angle) {
     const double c = rotation.cosine, s = rotation.sine;
     return {c * v.x - s * v.y, s * v.x + c * v.y};
 }
-Vector2 ToLocalPoint(const RigidBody *body, Vector2 point) {
-    return CheckedVector(
-        Rotate(DVector(point) - DVector(body->position), -double(body->orientation)));
-}
 DVector ToWorldPoint(const RigidBody *body, Vector2 point) {
     return DVector(body->position) + Rotate(point, body->orientation);
 }
+// A body's pose with its rotation looked up once, for several points.
+struct Pose {
+    DVector position;
+    Detail::CosSin rotation;
+    Pose(const RigidBody *body, Detail::TrigEntry *table)
+        : position(body->position), rotation(Detail::CachedCosSin(double(body->orientation), table)) {}
+    DVector toWorld(Vector2 point) const {
+        const double c = rotation.cosine, s = rotation.sine;
+        return position + DVector{c * point.x - s * point.y, s * point.x + c * point.y};
+    }
+    // Turned back by the same angle: the cosine is even and the sine odd.
+    Vector2 toLocal(Vector2 point) const {
+        const DVector r = DVector(point) - position;
+        const double c = rotation.cosine, s = -rotation.sine;
+        return CheckedVector({c * r.x - s * r.y, s * r.x + c * r.y});
+    }
+};
 DVector ConstraintPointPosition(const ContactConstraint &c, const ContactConstraintPoint &p) {
     return (ToWorldPoint(c.bodyA, p.localAnchorA) + ToWorldPoint(c.bodyB, p.localAnchorB)) * 0.5;
 }
@@ -186,7 +201,7 @@ struct Proposal {
     Vector2 linear;
     float angular;
 };
-Proposal Propose(const RigidBody *body, DVector lever, DVector impulse, double sign,
+PHYSICS_HOT_INLINE Proposal Propose(const RigidBody *body, DVector lever, DVector impulse, double sign,
                  bool position) {
     const auto linear = position ? body->position : body->velocity;
     const float angular = position ? body->orientation : body->angularVelocity;
@@ -197,7 +212,7 @@ Proposal Propose(const RigidBody *body, DVector lever, DVector impulse, double s
 }
 // validate = false only where both bodies were validated earlier in the same
 // solver call and changed since then only through checked (finite) updates.
-void ApplyPair(RigidBody *a, RigidBody *b, DVector ra, DVector rb, DVector impulse, bool position,
+PHYSICS_HOT_INLINE void ApplyPair(RigidBody *a, RigidBody *b, DVector ra, DVector rb, DVector impulse, bool position,
                bool validate = true) {
     if (validate) {
         ValidateBody(*a);
@@ -232,7 +247,7 @@ void ApplyVelocityImpulse(RigidBody *a, RigidBody *b, DVector point, DVector imp
                           bool validate = true) {
     ApplyPair(a, b, point - DVector(a->position), point - DVector(b->position), impulse, false, validate);
 }
-void ApplyCombinedVelocity(RigidBody *a, RigidBody *b, DVector impulse,
+PHYSICS_HOT_INLINE void ApplyCombinedVelocity(RigidBody *a, RigidBody *b, DVector impulse,
                            double torqueA, double torqueB, bool validate = true) {
     if (validate) { ValidateBody(*a); ValidateBody(*b); }
     Checked(impulse.x); Checked(impulse.y); Checked(torqueA); Checked(torqueB);
@@ -265,7 +280,7 @@ namespace {
 // bodies' poses, which stay fixed through a velocity solve.
 bool SolveNormalBlock(ContactConstraint &c, const DVector (&points)[2]) {
     if(c.pointCount!=2) return false;
-    ValidateBody(*c.bodyA); ValidateBody(*c.bodyB);
+    if(!c.velocityValidated) { ValidateBody(*c.bodyA); ValidateBody(*c.bodyB); }
     const DVector n=c.normal;
     double ca[2],cb[2],vn[2],old[2],b[2];
     for(int i=0;i<2;++i) {
@@ -371,11 +386,13 @@ ContactConstraint CollisionResolver::PrepareConstraint(const CollisionManifold &
     c.maxPositionCorrection = config.maxPositionCorrection;
     c.velocityTolerance = config.velocityTolerance;
     c.cache = &cache;
+    Detail::TrigEntry *const table = Detail::TrigTable();
+    const Pose poseA(m.A, table), poseB(m.B, table);
     for (std::uint8_t i = 0; i < c.pointCount; ++i) {
         const auto contact = EffectiveContact(m, i);
         auto &p = c.points[i];
-        p.localAnchorA = ToLocalPoint(m.A, contact.position);
-        p.localAnchorB = ToLocalPoint(m.B, contact.position);
+        p.localAnchorA = poseA.toLocal(contact.position);
+        p.localAnchorB = poseB.toLocal(contact.position);
         // Negative point penetration is a speculative gap and is kept as is.
         p.penetration = contact.penetration != 0 ? contact.penetration : std::max(m.penetration, 0.0f);
         p.featureId = contact.featureId;
@@ -408,7 +425,9 @@ void CollisionResolver::WarmStart(ContactConstraint &c) {
             ta+= (point-DVector(c.bodyA->position)).cross(impulse);
             tb+= (point-DVector(c.bodyB->position)).cross(impulse);
         }
-        ApplyCombinedVelocity(c.bodyA,c.bodyB,sum,ta,tb); return;
+        ApplyCombinedVelocity(c.bodyA,c.bodyB,sum,ta,tb);
+        c.velocityValidated=true;
+        return;
     }
     for (std::uint8_t i = 0; i < c.pointCount; ++i) {
         const auto &p = c.points[i];
@@ -416,6 +435,7 @@ void CollisionResolver::WarmStart(ContactConstraint &c) {
         ApplyVelocityImpulse(c.bodyA, c.bodyB, ConstraintPointPosition(c, p),
                              DVector(c.normal) * p.impulse.normal +
                                  DVector(c.tangent) * p.impulse.tangent);
+        c.velocityValidated = true;
     }
 }
 void CollisionResolver::SolveVelocity(ContactConstraint &c) {
@@ -426,9 +446,9 @@ void CollisionResolver::SolveVelocity(ContactConstraint &c) {
     DVector points[2];
     PointPositions(c, points);
     const bool block = SolveNormalBlock(c, points);
-    // After the first validated impulse in this call the bodies change only
-    // through checked velocity updates, so later impulses skip revalidation.
-    bool validated = block;
+    // After the warm start, or the first validated impulse in this call, the
+    // bodies change only through checked velocity updates.
+    bool validated = block || c.velocityValidated;
     for (std::uint8_t i = 0; i < c.pointCount; ++i) {
         auto &p = c.points[i];
         const auto worldPoint = points[i];
@@ -472,14 +492,13 @@ namespace {
 // small tilt and a tall stack amplifies it under gravity until it topples.
 // Returns false (nothing applied) only for a degenerate block.
 bool SolvePositionBlock(ContactConstraint &c, double &minimumSeparation) {
-    ValidateBody(*c.bodyA);
-    ValidateBody(*c.bodyB);
     const DVector n = c.normal;
     double ca[2], cb[2], correction[2];
+    Detail::TrigEntry *const table = Detail::TrigTable();
+    const Pose poseA(c.bodyA, table), poseB(c.bodyB, table);
     for (std::uint8_t i = 0; i < 2; ++i) {
         const auto &p = c.points[i];
-        const auto anchorA = ToWorldPoint(c.bodyA, p.localAnchorA),
-                   anchorB = ToWorldPoint(c.bodyB, p.localAnchorB);
+        const auto anchorA = poseA.toWorld(p.localAnchorA), anchorB = poseB.toWorld(p.localAnchorB);
         const double separation = Checked((anchorB - anchorA).dot(n) - p.penetration);
         minimumSeparation = std::min(minimumSeparation, separation);
         correction[i] = std::max(double(c.positionCorrectionFactor) * (separation + c.penetrationSlop),
@@ -521,14 +540,20 @@ bool SolvePositionBlock(ContactConstraint &c, double &minimumSeparation) {
 bool CollisionResolver::SolvePosition(ContactConstraint &c) {
     if (!c.bodyA || !c.bodyB)
         return true;
+    if (!c.positionValidated) {
+        ValidateBody(*c.bodyA);
+        ValidateBody(*c.bodyB);
+        c.positionValidated = true;
+    }
     double minimumSeparation = 0;
     if (c.pointCount == 2 && SolvePositionBlock(c, minimumSeparation))
         return minimumSeparation >= -3.0 * c.penetrationSlop;
     minimumSeparation = 0;
     for (std::uint8_t i = 0; i < c.pointCount; ++i) {
         const auto &p = c.points[i];
-        const auto anchorA = ToWorldPoint(c.bodyA, p.localAnchorA),
-                   anchorB = ToWorldPoint(c.bodyB, p.localAnchorB);
+        Detail::TrigEntry *const table = Detail::TrigTable();
+        const auto anchorA = Pose(c.bodyA, table).toWorld(p.localAnchorA),
+                   anchorB = Pose(c.bodyB, table).toWorld(p.localAnchorB);
         const auto ra = anchorA - DVector(c.bodyA->position),
                    rb = anchorB - DVector(c.bodyB->position);
         const double separation = Checked((anchorB - anchorA).dot(c.normal) - p.penetration);
@@ -537,7 +562,7 @@ bool CollisionResolver::SolvePosition(ContactConstraint &c) {
             std::clamp(double(c.positionCorrectionFactor) * (separation + c.penetrationSlop),
                        -double(c.maxPositionCorrection), 0.0);
         const double mass = EffectiveMass(c.bodyA, c.bodyB, ra, rb, c.normal);
-        ApplyPair(c.bodyA, c.bodyB, ra, rb, DVector(c.normal) * (-mass * correction), true);
+        ApplyPair(c.bodyA, c.bodyB, ra, rb, DVector(c.normal) * (-mass * correction), true, false);
     }
     return minimumSeparation >= -3.0 * c.penetrationSlop;
 }
@@ -668,11 +693,13 @@ void CollisionResolver::SolveSubstep(ContactConstraint &c, double inverseSubstep
                          b->position.x, b->position.y, b->orientation};
     if (validate || !cache.separationsValid || std::memcmp(cache.poses, poses, sizeof poses) != 0) {
         cache.separationsValid = false;
+        Detail::TrigEntry *const table = Detail::TrigTable();
+        const Pose poseA(a, table), poseB(b, table);
         for (std::uint8_t i = 0; i < c.pointCount; ++i) {
             const auto &p = c.points[i];
             if (validate) ValidateImpulse(p.impulse);
             cache.separations[i] = Checked(
-                (ToWorldPoint(b, p.localAnchorB) - ToWorldPoint(a, p.localAnchorA)).dot(n) -
+                (poseB.toWorld(p.localAnchorB) - poseA.toWorld(p.localAnchorA)).dot(n) -
                 p.penetration);
         }
         std::memcpy(cache.poses, poses, sizeof poses);

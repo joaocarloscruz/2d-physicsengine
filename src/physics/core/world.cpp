@@ -27,9 +27,22 @@ namespace {
 // solve; joint and contact impulses (a stiff MouseJoint drag, a CCD impact
 // or bounce) can then push a body past them. Called after those impulses.
 // A velocity inside the limits is left untouched, bit for bit.
+// std::hypot, without the call for a vector along an axis (gravity).
+double Length(double x, double y) {
+    return x == 0 ? std::abs(y) : y == 0 ? std::abs(x) : std::hypot(x, y);
+}
+// False only if hypot(x, y) is certainly within limit; true decides nothing.
+bool MayExceed(double x, double y, double limit) {
+    return !(std::abs(x) + std::abs(y) <= 0.999 * limit);
+}
+// std::remainder(angle, 2 pi), which leaves an angle within half a turn alone.
+float WrapAngle(float angle) {
+    return std::abs(angle) <= 3.1415f ? angle : std::remainder(angle, 6.283185307179586f);
+}
+
 void ReapplyVelocityLimits(RigidBody& body, const SimulationConfig& config) {
     if (body.IsStatic() || !body.IsAwake()) return;
-    if (config.enableLinearVelocityLimit) {
+    if (config.enableLinearVelocityLimit && MayExceed(body.velocity.x, body.velocity.y, config.maxLinearSpeed)) {
         const double speed = std::hypot(double(body.velocity.x), double(body.velocity.y));
         if (speed > config.maxLinearSpeed) {
             const double scale = config.maxLinearSpeed / speed;
@@ -137,6 +150,20 @@ namespace {
         if (pair.first->IsStatic() && pair.second->IsStatic()) return {};
         return Detail::CheckParts(pair.first.get(), piece.a, pair.second.get(), piece.b, margin);
     }
+
+    // A reused buffer at the given size, with what it held before.
+    template <class T>
+    std::vector<T>& Sized(std::vector<T>& buffer, std::size_t size) {
+        buffer.resize(size);
+        return buffer;
+    }
+    // The same with every element set to value.
+    template <class T>
+    std::vector<T>& Filled(std::vector<T>& buffer, std::size_t size, const T& value = T{}) {
+        buffer.assign(size, value);
+        return buffer;
+    }
+    struct PointSpeeds { double normal[2]{}, tangent[2]{}; };
 }
 
 // Per-step working vectors kept between steps, so their (large) buffers are
@@ -173,6 +200,33 @@ struct World::StepScratch {
     std::vector<std::size_t> ccdFirstPart;
     std::vector<Detail::CcdProxy> ccdProxies;
     std::vector<char> ccdSweepable;
+
+    // stepSpeculative: by body.
+    std::vector<Vector2> guardPositions, guardFree;
+    std::vector<float> guardAngles, margins;
+    std::vector<RigidBody::StepStart> start, sub;
+    std::vector<AABB> knownBounds;
+    std::vector<char> integrated, knownBound, substepped, sizeLimitKnown, swung, mayImpact;
+    std::vector<double> sizeLimits, loads;
+    std::vector<std::size_t> islandOfBody;
+    // By contact.
+    std::vector<char> touchingStart, closing, solved;
+    std::vector<std::array<double, 2>> bounces;
+    std::vector<float> approachSpeeds;
+    std::vector<double> stepImpulses, work;
+    std::vector<PointSpeeds> speeds;
+    // Islands, and the groups of them that are solved together.
+    struct Group {
+        std::vector<ContactConstraint*> contacts, positionContacts;
+        std::vector<IJoint*> joints; // the world owns them
+    };
+    std::vector<Island> islands;
+    std::vector<char> awakeIsland, groupSubstepped;
+    std::vector<std::size_t> parent, groupOfRoot;
+    std::vector<Group> groups;
+    // buildIslands.
+    std::vector<std::size_t> dynamicIndex, parents, islandIndex;
+    std::vector<RigidBody*> dynamicBodies;
 };
 
 double Detail::Support(const RigidBody& body, const Vector2& direction) {
@@ -593,7 +647,6 @@ void ApplyContactDisplacement(const std::vector<ContactConstraint*>& contacts,
 
 namespace {
 // Relative velocity of a constraint's points along its normal and tangent.
-struct PointSpeeds { double normal[2]{}, tangent[2]{}; };
 PointSpeeds MeasureSpeeds(const ContactConstraint& c) {
     PointSpeeds speeds;
     const RigidBody &a = *c.bodyA, &b = *c.bodyB;
@@ -664,7 +717,9 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
         }
     }
     for (const auto& body : bodies) body->contactWakeRequested = false;
-    auto previousIslands = buildIslands(previousConstraints, true);
+    if (!scratch) scratch = std::make_unique<StepScratch>();
+    auto& previousIslands = scratch->islands;
+    buildIslands(previousIslands, previousConstraints, true);
     for (auto& island : previousIslands) wakeIsland(island);
     auto applyAutomaticForce = [deltaTime](RigidBody& body, IForceGenerator& generator) {
         if (!body.IsAwake()) return;
@@ -906,7 +961,8 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
 
         std::unordered_set<const RigidBody*> ccdImpacted;
         for (const auto& impact : impacts) { ccdImpacted.insert(impact.A); ccdImpacted.insert(impact.B); }
-        auto islands = buildIslands(constraints);
+        auto& islands = scratch->islands;
+        buildIslands(islands, constraints);
         statistics.islandCount = static_cast<std::uint32_t>(islands.size());
         statistics.solverIterationCount = integratedPlan ? 0 : simulationConfig.solverIterations;
         // Static bodies, which position correction must not push others into
@@ -972,7 +1028,7 @@ bool World::stepInternal(float deltaTime, Detail::IntegrationStrategy *strategy)
             if (guard) sweepLegacyCorrections(island, fromPositions, fromAngles, statics);
             if (simulationConfig.enableSleeping && deltaTime > 0) {
                 bool canSleep = std::none_of(island.joints.begin(), island.joints.end(),
-                    [](const JointPtr& joint) { return joint->preventsSleeping(); });
+                    [](const IJoint* joint) { return joint->preventsSleeping(); });
                 for (auto* body : island.bodies) {
                     const float specificEnergy = 0.5f*(body->velocity.magnitudeSquared()
                         + body->inertia*body->inverseMass*body->angularVelocity*body->angularVelocity);
@@ -1083,6 +1139,15 @@ double ForceLike(double change, double load, double step) {
     if (change <= scale) return 1.0;
     return change >= 2 * scale ? 0.0 : 2.0 - change / scale;
 }
+// The same for a vector change (dvx, dvy) + step * load, given the length of
+// the load. Lengths that are clearly on one side are not computed exactly.
+double ForceLike(double dvx, double dvy, double ax, double ay, double load, double step) {
+    if (dvx == 0 && dvy == 0) return 1.0; // multiplies a zero change
+    const double x = dvx + ax * step, y = dvy + ay * step, scale = step * load;
+    if (std::abs(x) + std::abs(y) <= 0.999 * scale) return 1.0;
+    if (scale > 0 && std::max(std::abs(x), std::abs(y)) >= 2.001 * scale) return 0.0;
+    return ForceLike(std::hypot(x, y), load, step);
+}
 float StateFloat(double value) {
     if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max())
         throw std::overflow_error("RigidBody result exceeds finite float range.");
@@ -1135,10 +1200,13 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     const bool useCcd = deltaTime > 0 && std::any_of(bodies.begin(), bodies.end(),
         [](const RigidBodyPtr& body) { return body->IsCcdEnabled(); });
     if (useCcd) recordCcdStart();
+    if (!scratch) scratch = std::make_unique<StepScratch>();
+    StepScratch& buffers = *scratch;
 
     // Start-of-step poses, for stopAtStatics.
-    std::vector<Vector2> guardPositions(bodies.size()), guardFree(bodies.size());
-    std::vector<float> guardAngles(bodies.size());
+    auto& guardPositions = Sized(buffers.guardPositions, bodies.size());
+    auto& guardFree = Sized(buffers.guardFree, bodies.size());
+    auto& guardAngles = Sized(buffers.guardAngles, bodies.size());
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         guardPositions[i] = bodies[i]->position;
         guardAngles[i] = bodies[i]->orientation;
@@ -1146,8 +1214,8 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
 
     // Velocities first. Positions stay at the start of the step until the
     // solve is done, so detection below still sees the start-of-step poses.
-    std::vector<RigidBody::StepStart> start(bodies.size());
-    std::vector<char> integrated(bodies.size(), 0);
+    auto& start = Filled(buffers.start, bodies.size());
+    auto& integrated = Filled(buffers.integrated, bodies.size());
     struct Kinematic { std::size_t index; Vector2 position; float orientation; };
     std::vector<Kinematic> kinematics; // moving kinematic bodies at their start poses
     for (std::size_t i = 0; i < bodies.size(); ++i) {
@@ -1164,11 +1232,11 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
 
     // Each body may close margin of distance this step: a fixed allowance
     // (4 * slop per pair, as in Box2D) plus its own reach over dt.
-    std::vector<float> margins(bodies.size(), 0.0f);
+    auto& margins = Filled(buffers.margins, bodies.size());
     // Bounds computed here are handed to the built-in broad phase, which
     // would otherwise compute the same boxes again.
-    std::vector<AABB> knownBounds(bodies.size());
-    std::vector<char> knownBound(bodies.size(), 0);
+    auto& knownBounds = Sized(buffers.knownBounds, bodies.size());
+    auto& knownBound = Filled(buffers.knownBound, bodies.size());
     if (deltaTime > 0) {
         for (std::size_t i = 0; i < bodies.size(); ++i) {
             double margin = 2.0 * config.penetrationSlop;
@@ -1179,12 +1247,18 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                 knownBounds[i] = box;
                 knownBound[i] = 1;
                 double reach = 0;
-                for (const double x : {double(box.min.x), double(box.max.x)})
-                    for (const double y : {double(box.min.y), double(box.max.y)})
-                        reach = std::max(reach, std::hypot(x - body.position.x, y - body.position.y));
-                const double speed = std::hypot(double(s.velocity.x), double(s.velocity.y))
+                if (s.angularVelocity != 0 || s.alpha != 0) {
+                    const double xs[2]{double(box.min.x) - body.position.x, double(box.max.x) - body.position.x};
+                    const double ys[2]{double(box.min.y) - body.position.y, double(box.max.y) - body.position.y};
+                    // Only the farthest corner counts, or those as good as level with it.
+                    const double farX = std::max(xs[0] * xs[0], xs[1] * xs[1]), farY = std::max(ys[0] * ys[0], ys[1] * ys[1]);
+                    for (const double x : xs)
+                        for (const double y : ys)
+                            if (!(x * x + y * y < (1 - 1e-9) * (farX + farY))) reach = std::max(reach, std::hypot(x, y));
+                }
+                const double speed = Length(s.velocity.x, s.velocity.y)
                     + std::abs(double(s.angularVelocity)) * reach;
-                const double acceleration = std::hypot(s.ax, s.ay) + std::abs(s.alpha) * reach;
+                const double acceleration = Length(s.ax, s.ay) + std::abs(s.alpha) * reach;
                 margin += dt * speed + dt * dt * acceleration;
             }
             margins[i] = std::isfinite(margin)
@@ -1199,7 +1273,6 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     potentialCollisions = sweep ? sweep->FindSpeculativeCollisions(bodies, margins, knownBounds, knownBound)
                                 : broadPhase->FindSpeculativeCollisions(bodies, margins);
     statistics.broadPhaseCandidateCount = static_cast<std::uint32_t>(potentialCollisions.size());
-    if (!scratch) scratch = std::make_unique<StepScratch>();
     SplitCandidates(potentialCollisions, scratch->sensorPairs, [&](const CollisionPair& pair) { return passesFilter(pair); });
     addKinematicSensorPairs(scratch->sensorPairs);
     statistics.narrowPhaseCandidateCount = static_cast<std::uint32_t>(
@@ -1209,8 +1282,12 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     auto& constraints = scratch->constraints;
     entries.clear();
     constraints.clear();
-    std::vector<char> touchingStart, closing;
-    std::vector<std::array<double, 2>> bounces; // target separating speed per point
+    auto& touchingStart = buffers.touchingStart;
+    auto& closing = buffers.closing;
+    auto& bounces = buffers.bounces; // target separating speed per point
+    touchingStart.clear();
+    closing.clear();
+    bounces.clear();
     constraints.reserve(potentialCollisions.size());
     entries.reserve(potentialCollisions.size());
     touchingStart.reserve(potentialCollisions.size());
@@ -1243,7 +1320,8 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     }
     auto& firstEntry = scratch->firstEntry;
     firstEntry.assign(potentialCollisions.size() + 1, 0);
-    std::vector<float> approachSpeeds; // of each entry, before the step's loads
+    auto& approachSpeeds = buffers.approachSpeeds; // of each entry, before the step's loads
+    approachSpeeds.clear();
     approachSpeeds.reserve(pieces.size());
     constraints.reserve(pieces.size()); // the solve points into it
     const std::vector<char> seams = seamContacts(manifolds);
@@ -1318,7 +1396,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         closing.push_back(closes);
     }
     std::partial_sum(firstEntry.begin(), firstEntry.end(), firstEntry.begin());
-    std::vector<double> stepImpulses(constraints.size(), 0); // summed normal impulse of the step
+    auto& stepImpulses = Filled(buffers.stepImpulses, constraints.size()); // summed normal impulse of the step
     const auto addImpulses = [&](const ContactConstraint* c) {
         auto& sum = stepImpulses[static_cast<std::size_t>(c - constraints.data())];
         for (std::uint8_t i = 0; i < c->pointCount; ++i) sum += c->points[i].impulse.normal;
@@ -1344,12 +1422,13 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     }
 
     // Islands (sleeping, waking, statistics) only follow touching contacts.
-    auto islands = buildIslands(constraints, false, &touchingStart);
+    auto& islands = buffers.islands;
+    buildIslands(islands, constraints, false, &touchingStart);
     statistics.islandCount = static_cast<std::uint32_t>(islands.size());
     statistics.solverIterationCount = config.solverIterations;
     // Island of each body, by body index (static bodies belong to none).
     constexpr std::size_t none = std::numeric_limits<std::size_t>::max();
-    std::vector<std::size_t> islandOfBody(bodies.size(), none);
+    auto& islandOfBody = Filled(buffers.islandOfBody, bodies.size(), none);
     for (std::size_t k = 0; k < islands.size(); ++k) {
         wakeIsland(islands[k]);
         for (auto* body : islands[k].bodies) islandOfBody[bodyIndex(body)] = k;
@@ -1367,7 +1446,8 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         start[i] = bodies[i]->IntegrateVelocity(deltaTime, config);
         integrated[i] = 1;
     }
-    std::vector<char> awakeIsland(islands.size(), 0), solved(constraints.size(), 0);
+    auto& awakeIsland = Filled(buffers.awakeIsland, islands.size());
+    auto& solved = Filled(buffers.solved, constraints.size());
     for (std::size_t k = 0; k < islands.size(); ++k) {
         auto& island = islands[k];
         if (!island.bodies.front()->IsAwake()) {
@@ -1381,7 +1461,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     }
     // Solve groups: awake islands joined by speculative contacts. A speculative
     // pair with a sleeping body is skipped so that it never wakes the body.
-    std::vector<std::size_t> parent(islands.size());
+    auto& parent = Sized(buffers.parent, islands.size());
     std::iota(parent.begin(), parent.end(), 0);
     const auto root = [&](std::size_t i) {
         while (parent[i] != i) { parent[i] = parent[parent[i]]; i = parent[i]; }
@@ -1399,10 +1479,10 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         if (!c.bodyA->IsStatic() && !c.bodyB->IsStatic())
             parent[root(islandOf(c.bodyA))] = root(islandOf(c.bodyB));
     }
-    struct Group { std::vector<ContactConstraint*> contacts; std::vector<JointPtr> joints; };
-    std::vector<Group> groups;
+    auto& groups = buffers.groups;
+    std::size_t groupCount = 0;
     // Group of each root island; an island that is no awake group's root has none.
-    std::vector<std::size_t> groupOfRoot(islands.size(), none);
+    auto& groupOfRoot = Filled(buffers.groupOfRoot, islands.size(), none);
     const auto groupOf = [&](std::size_t rootIsland) {
         if (groupOfRoot[rootIsland] == none) throw std::out_of_range("Island has no solve group.");
         return groupOfRoot[rootIsland];
@@ -1411,13 +1491,17 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         if (!awakeIsland[k]) continue;
         auto& slot = groupOfRoot[root(k)];
         if (slot == none) {
-            slot = groups.size();
-            groups.emplace_back();
+            slot = groupCount++;
+            if (groups.size() < groupCount) groups.emplace_back();
+            groups[slot].contacts.clear();
+            groups[slot].joints.clear();
+            groups[slot].positionContacts.clear();
         }
         auto& group = groups[slot];
         group.contacts.insert(group.contacts.end(), islands[k].contacts.begin(), islands[k].contacts.end());
         group.joints.insert(group.joints.end(), islands[k].joints.begin(), islands[k].joints.end());
     }
+    groups.resize(groupCount);
     for (std::size_t j = 0; j < constraints.size(); ++j)
         if (solved[j] && !touchingStart[j])
             groups[groupOf(root(dynamicIsland(constraints[j].bodyA, constraints[j].bodyB)))]
@@ -1445,14 +1529,15 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                                                           config.jointDampingRatio, substep);
         jointSoftness = {soft.biasRate, soft.massScale, soft.impulseScale};
     }
-    std::vector<char> groupSubstepped(groups.size(), 0), substepped(bodies.size(), 0);
+    auto& groupSubstepped = Filled(buffers.groupSubstepped, groups.size());
+    auto& substepped = Filled(buffers.substepped, bodies.size());
     // Each dynamic body's size bound for UpdateRigidSolve, computed on first use.
-    std::vector<double> sizeLimits;
-    std::vector<char> sizeLimitKnown;
+    auto& sizeLimits = buffers.sizeLimits;
+    auto& sizeLimitKnown = buffers.sizeLimitKnown;
     const bool chooseSolve = substeps > 1 && softness.biasRate > 0;
     if (chooseSolve) {
         sizeLimits.resize(bodies.size());
-        sizeLimitKnown.resize(bodies.size(), 0);
+        sizeLimitKnown.assign(bodies.size(), 0);
     }
     const auto sizeLimit = [&](const RigidBody* body) {
         if (body->IsStatic()) return 0.0;
@@ -1467,7 +1552,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         auto& group = groups[g];
         const bool substepJoints = config.enableJointSubsteps
             && std::all_of(group.joints.begin(), group.joints.end(),
-                           [](const JointPtr& joint) { return joint->supportsSubsteps(); });
+                           [](const IJoint* joint) { return joint->supportsSubsteps(); });
         bool rigid = substeps <= 1 || (!group.joints.empty() && !substepJoints)
             || (group.contacts.empty() && group.joints.empty());
         for (auto* c : group.contacts)
@@ -1494,8 +1579,8 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
 
     // Work of each contact that is about to bounce (ContactWork), and the
     // speeds of its points before the solve that is being measured.
-    std::vector<double> work(constraints.size(), 0);
-    std::vector<PointSpeeds> speeds;
+    auto& work = Filled(buffers.work, constraints.size());
+    auto& speeds = buffers.speeds;
     const auto bouncing = [&](std::size_t j) { return bounces[j][0] > 0 || bounces[j][1] > 0; };
     const auto beforeSolve = [&](const ContactConstraint* c) {
         const auto j = static_cast<std::size_t>(c - constraints.data());
@@ -1524,9 +1609,11 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         const double inverseSubstep = 1 / substep;
         speeds.resize(constraints.size());
         const int iterations = std::max(1, config.solverIterations / substeps);
-        std::vector<RigidBody::StepStart> sub(bodies.size());
+        auto& sub = Sized(buffers.sub, bodies.size());
+        auto& loads = Sized(buffers.loads, bodies.size()); // length of each body's acceleration
         for (std::size_t i = 0; i < bodies.size(); ++i) {
             if (!substepped[i]) continue;
+            loads[i] = Length(start[i].ax, start[i].ay);
             bodies[i]->velocity = start[i].velocity;
             bodies[i]->angularVelocity = start[i].angularVelocity;
         }
@@ -1541,7 +1628,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                 // The same load and limits as IntegrateVelocity, over one substep.
                 double vx = body.velocity.x + u.ax * substep, vy = body.velocity.y + u.ay * substep;
                 double omega = body.angularVelocity + u.alpha * substep;
-                if (config.enableLinearVelocityLimit) {
+                if (config.enableLinearVelocityLimit && MayExceed(vx, vy, config.maxLinearSpeed)) {
                     const double speed = std::hypot(vx, vy);
                     if (speed > config.maxLinearSpeed) {
                         const double scale = config.maxLinearSpeed / speed;
@@ -1578,8 +1665,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
                 const double dvx = double(body.velocity.x) - u.predictedVelocity.x;
                 const double dvy = double(body.velocity.y) - u.predictedVelocity.y;
                 const double dw = double(body.angularVelocity) - u.predictedAngularVelocity;
-                const double linear = ForceLike(std::hypot(dvx + u.ax * substep, dvy + u.ay * substep),
-                                                std::hypot(u.ax, u.ay), substep);
+                const double linear = ForceLike(dvx, dvy, u.ax, u.ay, loads[i], substep);
                 const double angular = ForceLike(std::abs(dw + u.alpha * substep), std::abs(u.alpha), substep);
                 body.IntegratePosition(static_cast<float>(substep), u, dvx * (1 - 0.5 * linear),
                                        dvy * (1 - 0.5 * linear), dw * (1 - 0.5 * angular));
@@ -1608,9 +1694,9 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     }
 
     speeds.resize(constraints.size());
-    std::vector<char> swung(bodies.size(), 0); // already moved by a RATTLE step
+    auto& swung = Filled(buffers.swung, bodies.size()); // already moved by a RATTLE step
     // CCD pairs have no contact until the sweep finds their impact.
-    std::vector<char> mayImpact(bodies.size(), 0);
+    auto& mayImpact = Filled(buffers.mayImpact, bodies.size());
     if (useCcd)
         for (const auto& pair : potentialCollisions)
             if (ccdSweeps(*pair.first, *pair.second))
@@ -1623,7 +1709,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         // Jointed bodies that touch nothing take a RATTLE step, which keeps
         // their energy (IJoint::supportsSwing).
         if (deltaTime > 0 && group.contacts.empty() && !group.joints.empty()
-            && std::all_of(group.joints.begin(), group.joints.end(), [&](const JointPtr& joint) {
+            && std::all_of(group.joints.begin(), group.joints.end(), [&](const IJoint* joint) {
                    return !mayImpact[bodyIndex(joint->getBodyA().get())] && !mayImpact[bodyIndex(joint->getBodyB().get())]
                        && joint->supportsSwing();
                })) {
@@ -1698,12 +1784,12 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
             const double dvx = double(body.velocity.x) - s.predictedVelocity.x;
             const double dvy = double(body.velocity.y) - s.predictedVelocity.y;
             const double dw = double(body.angularVelocity) - s.predictedAngularVelocity;
-            const double linear = ForceLike(std::hypot(dvx + s.ax * dt, dvy + s.ay * dt), std::hypot(s.ax, s.ay), dt);
+            const double linear = ForceLike(dvx, dvy, s.ax, s.ay, Length(s.ax, s.ay), dt);
             const double angular = ForceLike(std::abs(dw + s.alpha * dt), std::abs(s.alpha), dt);
             body.IntegratePosition(deltaTime, s, dvx * (1 - 0.5 * linear), dvy * (1 - 0.5 * linear),
                                    dw * (1 - 0.5 * angular));
         }
-        body.orientation = std::remainder(body.orientation, 6.283185307179586f);
+        body.orientation = WrapAngle(body.orientation);
     }
     for (const auto& kinematic : kinematics)
         bodies[kinematic.index]->AdvanceKinematic(kinematic.position, kinematic.orientation, dt);
@@ -1807,7 +1893,6 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
     ended.clear();
     endCaches.clear();
     endConstraints.clear();
-    std::vector<std::vector<ContactConstraint*>> positionContacts(groups.size());
     manifolds.clear();
     pieces.clear();
     for (std::size_t n = 0; n < potentialCollisions.size(); ++n) {
@@ -1851,13 +1936,13 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         if (group == none) continue;
         endCaches.emplace_back();
         endConstraints.push_back(CollisionResolver::PrepareConstraint(manifold, endCaches.back(), config, true, &settings));
-        positionContacts[group].push_back(&endConstraints.back());
+        groups[group].positionContacts.push_back(&endConstraints.back());
     }
 
     for (std::size_t g = 0; g < groups.size(); ++g) {
         for (int iter = 0; iter < config.solverIterations; ++iter) {
             bool done = true;
-            for (auto* c : positionContacts[g]) done = CollisionResolver::SolvePosition(*c) && done;
+            for (auto* c : groups[g].positionContacts) done = CollisionResolver::SolvePosition(*c) && done;
             // A soft joint's separation under load stays with its soft rows
             // up to half the slop; projecting it away would make the next
             // step's rows pull it back, a jitter at rest.
@@ -1879,7 +1964,7 @@ void World::stepSpeculative(float deltaTime, SimulationStatistics& statistics,
         if (!awakeIsland[k] || !config.enableSleeping || deltaTime <= 0) continue;
         auto& island = islands[k];
         bool canSleep = std::none_of(island.joints.begin(), island.joints.end(),
-            [](const JointPtr& joint) { return joint->preventsSleeping(); });
+            [](const IJoint* joint) { return joint->preventsSleeping(); });
         for (auto* body : island.bodies) {
             const float specificEnergy = 0.5f*(body->velocity.magnitudeSquared()
                 + body->inertia*body->inverseMass*body->angularVelocity*body->angularVelocity);
@@ -2020,19 +2105,14 @@ void World::breakJoints() {
     }
 }
 
-std::size_t World::findBodyIndex(const RigidBody* body) const {
-    if (!body) return bodies.size();
-    const std::size_t hint = body->worldIndex;
-    if (hint < bodies.size() && bodies[hint].get() == body) return hint;
+std::size_t World::searchBodyIndex(const RigidBody* body) const {
     for (std::size_t i = 0; i < bodies.size(); ++i)
         if (bodies[i].get() == body) return i;
     return bodies.size();
 }
 
-std::size_t World::bodyIndex(const RigidBody* body) const {
-    const std::size_t index = findBodyIndex(body);
-    if (index == bodies.size()) throw std::out_of_range("Body is not in this world.");
-    return index;
+void World::throwUnknownBody() {
+    throw std::out_of_range("Body is not in this world.");
 }
 
 bool World::publishContact(const ContactKey& key, const CollisionManifold& manifold,
@@ -2093,7 +2173,9 @@ SweepHit SweepPair(const RigidBody& a, Vector2 da, const RigidBody& b, Vector2 d
         const RigidBody& polygon = firstCircle ? b : a;
         std::vector<Vector2> vertices;
         const auto rotation = Matrix2x2::rotation(polygon.orientation);
-        for (const auto& v : static_cast<const Polygon*>(polygon.shape.get())->getVertices())
+        const auto& local = static_cast<const Polygon*>(polygon.shape.get())->getVertices();
+        vertices.reserve(local.size());
+        for (const auto& v : local)
             vertices.push_back(polygon.position + rotation*v);
         // The local outline was validated when the Polygon was built; the
         // rounded world copy may not pass that check again (it is swept as is).
@@ -2269,7 +2351,9 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
     // bodies, so their bounds are taken again and their pairs rescanned; a
     // freeze only stops bodies, which the old bounds still hold.
     struct Bounds { double minX, minY, maxX, maxY; };
-    std::vector<Bounds> bounds(partCount);
+    // Those of a part that is never swept are empty and overlap nothing.
+    constexpr double endless = std::numeric_limits<double>::infinity();
+    std::vector<Bounds> bounds(partCount, Bounds{endless, endless, -endless, -endless});
     const auto takeBounds = [&](std::size_t p) {
         const std::size_t i = owner[p];
         const RigidBody& body = *bodies[i];
@@ -2281,7 +2365,8 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
             const double r = proxy.reach + proxy.radius;
             lowX -= r; lowY -= r; highX += r; highY += r;
         } else {
-            const double c = std::cos(double(body.orientation)), s = std::sin(double(body.orientation));
+            const Detail::CosSin rotation = Detail::CachedCosSin(double(body.orientation));
+            const double c = rotation.cosine, s = rotation.sine;
             double minX = std::numeric_limits<double>::infinity(), minY = minX, maxX = -minX, maxY = -minX;
             for (std::size_t k = 0; k < proxy.count; ++k) {
                 const Vector2& v = proxy.vertex(k);
@@ -2302,7 +2387,11 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
         }
         bounds[p] = b;
     };
+    const auto apart = [](const Bounds& p, const Bounds& q) {
+        return p.maxX < q.minX || q.maxX < p.minX || p.maxY < q.minY || q.maxY < p.minY;
+    };
     // The loop's own filters, less the closing tests (it repeats all of them).
+    // Asked only of the few parts whose bounds meet.
     const auto candidate = [&](std::size_t p1, std::size_t p2) {
         const std::size_t i = owner[p1], j = owner[p2];
         const auto& a = bodies[i]; const auto& b = bodies[j];
@@ -2310,8 +2399,6 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
             (a->IsStatic() && b->IsStatic()) || !sweepable[p1] || !sweepable[p2]) return false;
         const auto still = [&](std::size_t k) { return motion[k].x == 0 && motion[k].y == 0 && spin[k] == 0; };
         if (still(i) && still(j)) return false;
-        const Bounds& p = bounds[p1]; const Bounds& q = bounds[p2];
-        if (p.maxX < q.minX || q.maxX < p.minX || p.maxY < q.minY || q.maxY < p.minY) return false;
         return pairCollides({a, b});
     };
     std::vector<std::pair<std::size_t, std::size_t>> candidates;
@@ -2319,7 +2406,9 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
         if (sweepable[p]) takeBounds(p);
     for (std::size_t p = 0; p < partCount; ++p) {
         if (!sweepable[p] || !bodies[owner[p]]->IsCcdEnabled()) continue;
+        const Bounds box = bounds[p];
         for (std::size_t q = 0; q < partCount; ++q) {
+            if (apart(box, bounds[q])) continue;
             // A pair of two CCD bodies is found from its lower index only.
             if (owner[q] == owner[p] || (q < p && bodies[owner[q]]->IsCcdEnabled())) continue;
             if (candidate(std::min(p, q), std::max(p, q))) candidates.emplace_back(std::min(p, q), std::max(p, q));
@@ -2331,8 +2420,9 @@ std::vector<CollisionManifold> World::advanceCcd(float deltaTime, SimulationStat
         for (std::size_t p = firstPart[k]; p < firstPart[k + 1]; ++p) {
             if (!sweepable[p]) continue;
             takeBounds(p);
+            const Bounds box = bounds[p];
             for (std::size_t q = 0; q < partCount; ++q)
-                if (owner[q] != k && candidate(std::min(p, q), std::max(p, q)))
+                if (!apart(box, bounds[q]) && owner[q] != k && candidate(std::min(p, q), std::max(p, q)))
                     candidates.emplace_back(std::min(p, q), std::max(p, q));
         }
         if (candidates.size() == before) return;
@@ -3004,15 +3094,16 @@ void World::removeJoint(const JointPtr& joint) {
     }
 }
 
-std::vector<World::Island> World::buildIslands(std::vector<ContactConstraint>& constraints, bool previousContacts,
-    const std::vector<char>* connects) {
+void World::buildIslands(std::vector<Island>& result, std::vector<ContactConstraint>& constraints,
+    bool previousContacts, const std::vector<char>* connects) {
     const auto included = [&](const ContactConstraint& c) {
         return !connects || (*connects)[static_cast<std::size_t>(&c - constraints.data())];
     };
     // Dynamic-body index of each body (by its index in `bodies`).
     constexpr std::size_t none = std::numeric_limits<std::size_t>::max();
-    std::vector<std::size_t> dynamicIndex(bodies.size(), none);
-    std::vector<RigidBody*> dynamicBodies;
+    auto& dynamicIndex = Filled(scratch->dynamicIndex, bodies.size(), none);
+    auto& dynamicBodies = scratch->dynamicBodies;
+    dynamicBodies.clear();
     for (std::size_t i = 0; i < bodies.size(); ++i) if (!bodies[i]->IsStatic()) {
         dynamicIndex[i] = dynamicBodies.size(); dynamicBodies.push_back(bodies[i].get());
     }
@@ -3020,7 +3111,7 @@ std::vector<World::Island> World::buildIslands(std::vector<ContactConstraint>& c
         const std::size_t i = findBodyIndex(body);
         return i < bodies.size() ? dynamicIndex[i] : none;
     };
-    std::vector<std::size_t> parents(dynamicBodies.size());
+    auto& parents = Sized(scratch->parents, dynamicBodies.size());
     std::iota(parents.begin(), parents.end(), 0);
     auto root = [&](std::size_t i) {
         while (parents[i] != i) { parents[i] = parents[parents[i]]; i = parents[i]; }
@@ -3035,16 +3126,20 @@ std::vector<World::Island> World::buildIslands(std::vector<ContactConstraint>& c
     // Sensor overlaps never link islands.
     if (previousContacts) for (const auto& entry : contactEvents)
         if (!entry.second.event.sensor) connect(entry.second.bodyA.get(), entry.second.bodyB.get());
-    std::vector<std::size_t> islandIndex(dynamicBodies.size(), none); // by root
-    std::vector<Island> result;
+    auto& islandIndex = Filled(scratch->islandIndex, dynamicBodies.size(), none); // by root
+    std::size_t count = 0;
     for (std::size_t i=0; i<dynamicBodies.size(); ++i) {
         auto& slot = islandIndex[root(i)];
         if (slot == none) {
-            slot = result.size();
-            result.emplace_back();
+            slot = count++;
+            if (result.size() < count) result.emplace_back();
+            result[slot].bodies.clear();
+            result[slot].contacts.clear();
+            result[slot].joints.clear();
         }
         result[slot].bodies.push_back(dynamicBodies[i]);
     }
+    result.resize(count);
     auto islandFor = [&](RigidBody* a, RigidBody* b) -> Island& {
         const auto index = indexOf(a->IsStatic() ? b : a);
         if (index == none) throw std::out_of_range("Constraint has no dynamic body in this world.");
@@ -3054,8 +3149,7 @@ std::vector<World::Island> World::buildIslands(std::vector<ContactConstraint>& c
         islandFor(c.bodyA, c.bodyB).contacts.push_back(&c);
     for (const auto& joint : joints)
         // Two bodies can both have been made static (RigidBody::SetStatic).
-        if (!joint->getBodyA()->IsStatic() || !joint->getBodyB()->IsStatic()) islandFor(joint->getBodyA().get(), joint->getBodyB().get()).joints.push_back(joint);
-    return result;
+        if (!joint->getBodyA()->IsStatic() || !joint->getBodyB()->IsStatic()) islandFor(joint->getBodyA().get(), joint->getBodyB().get()).joints.push_back(joint.get());
 }
 
 void World::wakeIsland(Island& island) {
