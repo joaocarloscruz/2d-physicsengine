@@ -18,6 +18,9 @@ bit.
   | 1000 sleeping boxes | 1.13 ms | 0.91 ms | 1.24x |
   | 40 chains of 12 links | 1.25 ms | 1.05 ms | 1.19x |
 
+  In WebAssembly the 22 playground scenes take 15% less time together, also with
+  identical motion.
+
 - `scene_benchmark` is new. It times those scenes and prints a hash of all motion in
   each, which shows whether two builds simulate exactly the same thing.
 
